@@ -2,7 +2,7 @@
 
 Tactical hex dice strategy played on a looping 9 by 9 cylindrical board, built with TypeScript, SVG, and Cloudflare Workers (SQLite Durable Objects with WebSocket Hibernation).
 
-- **Live Game:** `https://pipshift.absolutelybill.workers.dev`
+- **Live Game:** `https://pipshift.yowzahdesign.com`
 - **Modes:** vs. AI (`Easy`, `Medium`, `Hard`), Local 2-Player pass-and-play, and real-time Online multiplayer via shareable room links.
 
 ## Highlights

@@ -2,7 +2,7 @@
 
 Tactical cylindrical hex dice strategy game running on Cloudflare Workers with SQLite Durable Objects and WebSocket Hibernation.
 
-- **Live URL:** `https://pipshift.absolutelybill.workers.dev`
+- **Live URL:** `https://pipshift.yowzahdesign.com`
 - **Repository:** `https://github.com/yowzahman/pipshift`
 - **Project Root:** `/home/antigravity/hex-dice-game`
 - **Brand Constant:** `src/engine/brand.ts` (`Pipshift`, `Tangerine` vs. `Violet`)

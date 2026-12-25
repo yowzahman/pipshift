@@ -1,0 +1,784 @@
+import {
+  BOARD_SIZE,
+  CHAMBER,
+  DIR_E,
+  DIR_NE,
+  DIR_SE,
+  coordKey,
+  coordToLabel,
+  isChamber,
+  sameCoord,
+} from "../engine/board";
+import type { Coord, Die, GameState, MovePreview, Player } from "../engine/types";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const R = 36;
+const HEX_W = Math.sqrt(3) * R; // ~62.354
+const ROW_H = 1.5 * R; // 54
+const SEAM_LEFT = 56;
+const SEAM_RIGHT = SEAM_LEFT + BOARD_SIZE * HEX_W;
+const TOP_Y = 50;
+const BOTTOM_Y = TOP_Y + (BOARD_SIZE - 1) * ROW_H;
+const BOARD_MID_X = (SEAM_LEFT + SEAM_RIGHT) / 2;
+const BOARD_MID_Y = (TOP_Y + BOTTOM_Y) / 2;
+const VIEW_W = SEAM_RIGHT + 58;
+const VIEW_H = BOTTOM_Y + 50;
+
+const ROW_LETTERS = "ABCDEFGHI";
+
+const PIP_LAYOUTS: Record<number, [number, number][]> = {
+  1: [[0, 0]],
+  2: [
+    [-0.5, -0.5],
+    [0.5, 0.5],
+  ],
+  3: [
+    [-0.5, -0.5],
+    [0, 0],
+    [0.5, 0.5],
+  ],
+  4: [
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [-0.5, 0.5],
+    [0.5, 0.5],
+  ],
+  5: [
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [0, 0],
+    [-0.5, 0.5],
+    [0.5, 0.5],
+  ],
+  6: [
+    [-0.5, -0.56],
+    [0.5, -0.56],
+    [-0.5, 0],
+    [0.5, 0],
+    [-0.5, 0.56],
+    [0.5, 0.56],
+  ],
+};
+
+function el<K extends keyof SVGElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number> = {},
+): SVGElementTagNameMap[K] {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
+function rawHexCenter(r: number, c: number): { x: number; y: number } {
+  const rowOffset = r % 2 === 0 ? 0.5 * HEX_W : 0;
+  return {
+    x: SEAM_LEFT + rowOffset + c * HEX_W,
+    y: TOP_Y + (BOARD_SIZE - 1 - r) * ROW_H,
+  };
+}
+
+function transformPoint(
+  x: number,
+  y: number,
+  flipped: boolean,
+): { x: number; y: number } {
+  if (!flipped) return { x, y };
+  return {
+    x: 2 * BOARD_MID_X - x,
+    y: 2 * BOARD_MID_Y - y,
+  };
+}
+
+function hexCenter(
+  coord: Coord,
+  flipped: boolean,
+): { x: number; y: number } {
+  const raw = rawHexCenter(coord.r, coord.c);
+  return transformPoint(raw.x, raw.y, flipped);
+}
+
+function hexPoints(cx: number, cy: number, radius = R): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 180) * (60 * i - 30);
+    pts.push(
+      `${(cx + radius * Math.cos(angle)).toFixed(2)},${(cy + radius * Math.sin(angle)).toFixed(2)}`,
+    );
+  }
+  return pts.join(" ");
+}
+
+function buildDieNode(
+  die: Die,
+  cx: number,
+  cy: number,
+  size: number,
+  isSelected: boolean,
+  isMirror: boolean,
+): SVGGElement {
+  const g = el("g", {
+    class: "die-group",
+    transform: `translate(${cx.toFixed(2)}, ${cy.toFixed(2)})${isSelected ? " scale(1.1)" : ""}`,
+    opacity: isMirror ? 0.52 : 1,
+    "pointer-events": "none",
+  });
+
+  const half = size / 2;
+  const radius = size * 0.24;
+  const fill = die.owner === 1 ? "#FF6B00" : "#7C3AED";
+  const bevel = die.owner === 1 ? "#C74B00" : "#5B21B6";
+  const rim = isSelected ? "#172033" : bevel;
+
+  // Drop bevel underneath for tactile die thickness
+  g.appendChild(
+    el("rect", {
+      x: -half,
+      y: -half + 3.5,
+      width: size,
+      height: size,
+      rx: radius,
+      fill: bevel,
+      opacity: 0.9,
+    }),
+  );
+
+  // Main face
+  g.appendChild(
+    el("rect", {
+      x: -half,
+      y: -half,
+      width: size,
+      height: size,
+      rx: radius,
+      fill,
+      stroke: rim,
+      "stroke-width": isSelected ? 2.6 : 1.5,
+    }),
+  );
+
+  // Subtle top sheen
+  g.appendChild(
+    el("rect", {
+      x: -half + 3,
+      y: -half + 2.5,
+      width: size - 6,
+      height: size * 0.36,
+      rx: radius * 0.7,
+      fill: "#FFFFFF",
+      opacity: 0.16,
+    }),
+  );
+
+  // Non-color shape marker in top-left rim corner (circle = Tangerine, diamond = Violet)
+  if (die.owner === 1) {
+    g.appendChild(
+      el("circle", {
+        cx: -half + 5.5,
+        cy: -half + 5.5,
+        r: 2.1,
+        fill: "#FFE6D1",
+        opacity: 0.85,
+      }),
+    );
+  } else {
+    g.appendChild(
+      el("polygon", {
+        points: `${-half + 5.5},${-half + 3} ${-half + 8},${-half + 5.5} ${-half + 5.5},${-half + 8} ${-half + 3},${-half + 5.5}`,
+        fill: "#E9D5FF",
+        opacity: 0.85,
+      }),
+    );
+  }
+
+  // Pips
+  const pips = PIP_LAYOUTS[die.value] ?? [];
+  const spread = size * 0.44;
+  const pipR = die.value === 1 ? size * 0.135 : size * 0.1;
+  for (const [px, py] of pips) {
+    g.appendChild(
+      el("circle", {
+        cx: (px * spread).toFixed(2),
+        cy: (py * spread).toFixed(2),
+        r: pipR.toFixed(2),
+        fill: "#FFFFFF",
+      }),
+    );
+  }
+
+  return g;
+}
+
+function drawPreviewOverlay(
+  layer: SVGGElement,
+  preview: MovePreview,
+  flipped: boolean,
+  isLastMove: boolean,
+): void {
+  const color =
+    preview.kind === "chamber"
+      ? "#D97706"
+      : preview.kind === "capture"
+        ? "#E11D74"
+        : preview.kind === "bump"
+          ? "#0284C7"
+          : "#059669";
+
+  const strokeWidth = isLastMove ? 3.2 : 4.2;
+  const opacity = isLastMove ? 0.55 : 0.92;
+  const dash = isLastMove ? "6 5" : "";
+
+  const drawSegment = (
+    p1: { x: number; y: number },
+    p2: { x: number; y: number },
+    segColor: string,
+    arrowEnd: boolean,
+  ) => {
+    const attrs: Record<string, string | number> = {
+      x1: p1.x.toFixed(2),
+      y1: p1.y.toFixed(2),
+      x2: p2.x.toFixed(2),
+      y2: p2.y.toFixed(2),
+      stroke: segColor,
+      "stroke-width": strokeWidth,
+      "stroke-linecap": "round",
+      opacity,
+    };
+    if (dash) attrs["stroke-dasharray"] = dash;
+    layer.appendChild(el("line", attrs));
+
+    if (arrowEnd) {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 4) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const ah = 10;
+        const aw = 6;
+        const tipX = p2.x - ux * 6;
+        const tipY = p2.y - uy * 6;
+        const bx = tipX - ux * ah;
+        const by = tipY - uy * ah;
+        layer.appendChild(
+          el("polygon", {
+            points: `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(bx - uy * aw).toFixed(2)},${(by + ux * aw).toFixed(2)} ${(bx + uy * aw).toFixed(2)},${(by - ux * aw).toFixed(2)}`,
+            fill: segColor,
+            opacity,
+          }),
+        );
+      }
+    }
+  };
+
+  let curCoord = preview.from;
+  for (let i = 0; i < preview.path.length; i++) {
+    const step = preview.path[i];
+    const isFinal = i === preview.path.length - 1;
+    const raw1 = rawHexCenter(curCoord.r, curCoord.c);
+    const raw2 = rawHexCenter(step.coord.r, step.coord.c);
+
+    if (step.wrapped) {
+      const goingRight =
+        step.dir === DIR_E || step.dir === DIR_NE || step.dir === DIR_SE;
+      const exitX = goingRight ? SEAM_RIGHT : SEAM_LEFT;
+      const enterX = goingRight ? SEAM_LEFT : SEAM_RIGHT;
+      const midY = (raw1.y + raw2.y) / 2;
+
+      const t1 = transformPoint(raw1.x, raw1.y, flipped);
+      const tExit = transformPoint(exitX, midY, flipped);
+      const tEnter = transformPoint(enterX, midY, flipped);
+      const t2 = transformPoint(raw2.x, raw2.y, flipped);
+
+      drawSegment(t1, tExit, color, false);
+      layer.appendChild(
+        el("circle", {
+          cx: tExit.x.toFixed(2),
+          cy: tExit.y.toFixed(2),
+          r: 4.5,
+          fill: "#06B6D4",
+          stroke: "#FFFFFF",
+          "stroke-width": 1.5,
+        }),
+      );
+      layer.appendChild(
+        el("circle", {
+          cx: tEnter.x.toFixed(2),
+          cy: tEnter.y.toFixed(2),
+          r: 4.5,
+          fill: "#06B6D4",
+          stroke: "#FFFFFF",
+          "stroke-width": 1.5,
+        }),
+      );
+      drawSegment(tEnter, t2, color, isFinal);
+    } else {
+      const t1 = transformPoint(raw1.x, raw1.y, flipped);
+      const t2 = transformPoint(raw2.x, raw2.y, flipped);
+      drawSegment(t1, t2, color, isFinal);
+    }
+
+    if (step.ricocheted && !isLastMove) {
+      const rawPt = rawHexCenter(curCoord.r, curCoord.c);
+      const bounceY = curCoord.r === BOARD_SIZE - 1 ? rawPt.y - R * 0.78 : rawPt.y + R * 0.78;
+      const pt = transformPoint(rawPt.x, bounceY, flipped);
+      layer.appendChild(
+        el("circle", {
+          cx: pt.x.toFixed(2),
+          cy: pt.y.toFixed(2),
+          r: 5.5,
+          fill: "#FFB800",
+          stroke: "#FFFFFF",
+          "stroke-width": 1.8,
+        }),
+      );
+    }
+
+    curCoord = step.coord;
+  }
+
+  // Draw bump chain arrows
+  for (const bump of preview.bumps) {
+    const raw1 = rawHexCenter(bump.from.r, bump.from.c);
+    const raw2 = rawHexCenter(bump.to.r, bump.to.c);
+    const bumpColor = bump.captured ? "#E11D74" : "#0284C7";
+
+    if (bump.wrapped) {
+      const goingRight = raw2.x < raw1.x;
+      const exitX = goingRight ? SEAM_RIGHT : SEAM_LEFT;
+      const enterX = goingRight ? SEAM_LEFT : SEAM_RIGHT;
+      const midY = (raw1.y + raw2.y) / 2;
+      drawSegment(
+        transformPoint(raw1.x, raw1.y, flipped),
+        transformPoint(exitX, midY, flipped),
+        bumpColor,
+        false,
+      );
+      drawSegment(
+        transformPoint(enterX, midY, flipped),
+        transformPoint(raw2.x, raw2.y, flipped),
+        bumpColor,
+        true,
+      );
+    } else {
+      drawSegment(
+        transformPoint(raw1.x, raw1.y, flipped),
+        transformPoint(raw2.x, raw2.y, flipped),
+        bumpColor,
+        true,
+      );
+    }
+  }
+
+  // Chamber split arrowhead badges showing exact resulting values
+  if (preview.chamberSplit && !isLastMove) {
+    const chCenter = hexCenter(CHAMBER, flipped);
+    const drawSplitBadge = (target: Coord, val: number, label: string) => {
+      const pt = hexCenter(target, flipped);
+      drawSegment(chCenter, pt, "#D97706", true);
+
+      const pill = el("g", {
+        transform: `translate(${pt.x.toFixed(2)}, ${(pt.y - 24).toFixed(2)})`,
+      });
+      pill.appendChild(
+        el("rect", {
+          x: -24,
+          y: -11,
+          width: 48,
+          height: 20,
+          rx: 10,
+          fill: "#172033",
+          stroke: "#FFB800",
+          "stroke-width": 1.6,
+        }),
+      );
+      const txt = el("text", {
+        x: 0,
+        y: 3.5,
+        "text-anchor": "middle",
+        "font-family": "Plus Jakarta Sans, sans-serif",
+        "font-size": 11,
+        "font-weight": 700,
+        fill: "#FFFFFF",
+      });
+      txt.textContent = `${label} ${val}`;
+      pill.appendChild(txt);
+      layer.appendChild(pill);
+    };
+
+    drawSplitBadge(preview.chamberSplit.leftCoord, preview.chamberSplit.leftValue, "L:");
+    if (preview.chamberSplit.didSplit && preview.chamberSplit.rightCoord && preview.chamberSplit.rightValue) {
+      drawSplitBadge(preview.chamberSplit.rightCoord, preview.chamberSplit.rightValue, "R:");
+    }
+  }
+}
+
+export interface BoardRenderOptions {
+  state: GameState;
+  selectedCoord: Coord | null;
+  legalMoves: MovePreview[];
+  exchangePartners: Coord[];
+  hoveredPreview: MovePreview | null;
+  flipped: boolean;
+  interactivePlayer: Player | null;
+  onHexClick: (coord: Coord) => void;
+  onHexHover: (preview: MovePreview | null) => void;
+}
+
+export function renderHexBoard(
+  container: HTMLElement,
+  opts: BoardRenderOptions,
+): void {
+  const {
+    state,
+    selectedCoord,
+    legalMoves,
+    exchangePartners,
+    hoveredPreview,
+    flipped,
+    interactivePlayer,
+    onHexClick,
+    onHexHover,
+  } = opts;
+
+  const svg = el("svg", {
+    class: "board-svg",
+    viewBox: `0 0 ${VIEW_W.toFixed(1)} ${VIEW_H.toFixed(1)}`,
+    role: "img",
+    "aria-label": "9 by 9 cylindrical hexagonal game board",
+  });
+
+  // Rail bars for top & bottom ricochet edges
+  const topRailY = TOP_Y - R - 7;
+  const bottomRailY = BOTTOM_Y + R + 1;
+  svg.appendChild(
+    el("rect", {
+      x: SEAM_LEFT - 12,
+      y: topRailY,
+      width: SEAM_RIGHT - SEAM_LEFT + 24,
+      height: 7,
+      rx: 3.5,
+      fill: "#FFB800",
+    }),
+  );
+  svg.appendChild(
+    el("rect", {
+      x: SEAM_LEFT - 12,
+      y: bottomRailY,
+      width: SEAM_RIGHT - SEAM_LEFT + 24,
+      height: 7,
+      rx: 3.5,
+      fill: "#FFB800",
+    }),
+  );
+
+  // Subtle background plate behind grid
+  svg.appendChild(
+    el("rect", {
+      x: SEAM_LEFT,
+      y: TOP_Y - R,
+      width: SEAM_RIGHT - SEAM_LEFT,
+      height: BOTTOM_Y - TOP_Y + 2 * R,
+      fill: "#EBF2FC",
+      opacity: 0.45,
+    }),
+  );
+
+  const hexLayer = el("g", { class: "hex-layer" });
+  const seamLayer = el("g", { class: "seam-layer", "pointer-events": "none" });
+  const diceLayer = el("g", { class: "dice-layer", "pointer-events": "none" });
+  const previewLayer = el("g", { class: "preview-layer", "pointer-events": "none" });
+  const labelLayer = el("g", { class: "label-layer", "pointer-events": "none" });
+
+  // Index interactive sets
+  const moveByDest = new Map<string, MovePreview>();
+  for (const m of legalMoves) {
+    moveByDest.set(coordKey(m.to), m);
+  }
+  const exchangeSet = new Set(exchangePartners.map(coordKey));
+  const eligibleAbsorbSet = new Set(
+    (state.pendingAbsorption?.eligibleCoords ?? []).map(coordKey),
+  );
+  const lastHighlightSet = new Set(state.lastHighlightCoords.map(coordKey));
+
+  const renderCell = (coord: Coord, drawX: number, drawY: number, isMirror: boolean) => {
+    const key = coordKey(coord);
+    const die = state.board[coord.r][coord.c];
+    const isCh = isChamber(coord);
+    const isSel = selectedCoord !== null && sameCoord(coord, selectedCoord);
+    const moveTarget = moveByDest.get(key) ?? null;
+    const isExPartner = exchangeSet.has(key);
+    const isAbsorbTarget =
+      state.pendingAbsorption !== null &&
+      eligibleAbsorbSet.has(key) &&
+      interactivePlayer === state.pendingAbsorption.player;
+    const isLast = lastHighlightSet.has(key);
+
+    const canSelectDie =
+      !state.pendingAbsorption &&
+      state.winner === null &&
+      interactivePlayer !== null &&
+      die !== null &&
+      die.owner === interactivePlayer;
+
+    const clickable = Boolean(moveTarget || isAbsorbTarget || canSelectDie || isExPartner);
+
+    let fill = (coord.r + coord.c) % 2 === 0 ? "#FFFFFF" : "#F3F7FD";
+    let stroke = "#C8D7EC";
+    let strokeWidth = 1.4;
+
+    if (isCh) {
+      fill = "#E0FAFF";
+      stroke = "#0891B2";
+      strokeWidth = 2.6;
+    } else if (isLast && !moveTarget && !isSel) {
+      fill = "#FFF7ED";
+      stroke = "#F59E0B";
+      strokeWidth = 2;
+    }
+
+    if (isExPartner && !moveTarget) {
+      fill = "#EEF2FF";
+      stroke = "#4F46E5";
+      strokeWidth = 2.8;
+    }
+
+    if (isAbsorbTarget) {
+      fill = "#FFFBEB";
+      stroke = "#D97706";
+      strokeWidth = 3.2;
+    }
+
+    if (moveTarget) {
+      if (moveTarget.kind === "chamber") {
+        fill = "#FEF3C7";
+        stroke = "#D97706";
+        strokeWidth = 3;
+      } else if (moveTarget.kind === "capture") {
+        fill = "#FFE4EE";
+        stroke = "#E11D74";
+        strokeWidth = 3;
+      } else if (moveTarget.kind === "bump") {
+        fill = "#E0F2FE";
+        stroke = "#0284C7";
+        strokeWidth = 3;
+      } else {
+        fill = "#DCFCE7";
+        stroke = "#059669";
+        strokeWidth = 3;
+      }
+    }
+
+    if (isSel) {
+      stroke = "#172033";
+      strokeWidth = 3.2;
+    }
+
+    const label = coordToLabel(coord);
+    let aria = `${label}`;
+    if (isCh) aria += ", Split Core";
+    if (die) aria += `, ${die.owner === 1 ? "Tangerine" : "Violet"} die ${die.value}`;
+    if (isAbsorbTarget) aria += ", click to reassign captured pips";
+    else if (moveTarget) aria += `, ${moveTarget.kind} target`;
+
+    const cellGroup = el("g", {
+      class: `hex-cell${clickable ? " is-clickable" : ""}`,
+      "data-coord": label,
+      "data-mirror": isMirror ? "1" : "0",
+      "aria-label": aria,
+      opacity: isMirror ? 0.62 : 1,
+    });
+
+    if (clickable && !isMirror) {
+      cellGroup.setAttribute("role", "button");
+      cellGroup.setAttribute("tabindex", "0");
+    }
+
+    const poly = el("polygon", {
+      class: "hex-poly",
+      points: hexPoints(drawX, drawY, R - 1.1),
+      fill,
+      stroke,
+      "stroke-width": strokeWidth,
+      "stroke-linejoin": "round",
+    });
+    if (isMirror) {
+      poly.setAttribute("stroke-dasharray", "4 3");
+    }
+    cellGroup.appendChild(poly);
+
+    // Sunburst emblem inside Split Core
+    if (isCh) {
+      const starPts: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        const ang = (Math.PI / 6) * i - Math.PI / 2;
+        const rad = i % 2 === 0 ? 15 : 7.5;
+        starPts.push(
+          `${(drawX + rad * Math.cos(ang)).toFixed(1)},${(drawY + rad * Math.sin(ang)).toFixed(1)}`,
+        );
+      }
+      cellGroup.appendChild(
+        el("polygon", {
+          points: starPts.join(" "),
+          fill: "#00B8D4",
+          opacity: 0.34,
+          "pointer-events": "none",
+        }),
+      );
+      const chText = el("text", {
+        x: drawX.toFixed(1),
+        y: (drawY + 4).toFixed(1),
+        "text-anchor": "middle",
+        "font-family": "Space Grotesk, sans-serif",
+        "font-size": 10.5,
+        "font-weight": 700,
+        fill: "#0E7490",
+        "pointer-events": "none",
+      });
+      chText.textContent = "SPLIT";
+      cellGroup.appendChild(chText);
+    }
+
+    // Small target dot for empty quiet move targets
+    if (moveTarget && !die && !isCh) {
+      cellGroup.appendChild(
+        el("circle", {
+          cx: drawX.toFixed(1),
+          cy: drawY.toFixed(1),
+          r: 7,
+          fill: "#059669",
+          opacity: 0.88,
+          "pointer-events": "none",
+        }),
+      );
+    }
+
+    // Reassignment ring badge for defender tie choice
+    if (isAbsorbTarget && die) {
+      cellGroup.appendChild(
+        el("circle", {
+          cx: drawX.toFixed(1),
+          cy: drawY.toFixed(1),
+          r: 25,
+          fill: "none",
+          stroke: "#D97706",
+          "stroke-width": 3,
+          "stroke-dasharray": "5 3",
+          "pointer-events": "none",
+        }),
+      );
+    }
+
+    // Subtle coordinate text inside empty non-core hexes (offset B1/D1/F1/H1 clear of seam)
+    if (!die && !isCh && !isMirror) {
+      const labelX =
+        coord.r % 2 === 1 && coord.c === 0
+          ? drawX + (flipped ? -14 : 14)
+          : drawX;
+      const coordTxt = el("text", {
+        x: labelX.toFixed(1),
+        y: (drawY + 25).toFixed(1),
+        "text-anchor": "middle",
+        "font-family": "Plus Jakarta Sans, sans-serif",
+        "font-size": 9.5,
+        "font-weight": 600,
+        fill: "#64748B",
+        opacity: 0.78,
+        "pointer-events": "none",
+      });
+      coordTxt.textContent = label;
+      cellGroup.appendChild(coordTxt);
+    }
+
+    if (clickable) {
+      cellGroup.addEventListener("click", () => onHexClick(coord));
+      if (!isMirror) {
+        cellGroup.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onHexClick(coord);
+          }
+        });
+      }
+      if (moveTarget) {
+        cellGroup.addEventListener("pointerenter", () => onHexHover(moveTarget));
+        cellGroup.addEventListener("pointerleave", () => onHexHover(null));
+      }
+    }
+
+    hexLayer.appendChild(cellGroup);
+
+    if (die) {
+      diceLayer.appendChild(
+        buildDieNode(die, drawX, drawY, 37, isSel, isMirror),
+      );
+    }
+  };
+
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const coord: Coord = { r, c };
+      const pt = hexCenter(coord, flipped);
+      renderCell(coord, pt.x, pt.y, false);
+
+      // Render mirrored ghost hex for odd-row col 0 (B1, D1, F1, H1) on opposite seam
+      if (r % 2 === 1 && c === 0) {
+        const rawMirrorX = SEAM_LEFT + BOARD_SIZE * HEX_W;
+        const rawMirrorY = TOP_Y + (BOARD_SIZE - 1 - r) * ROW_H;
+        const mpt = transformPoint(rawMirrorX, rawMirrorY, flipped);
+        renderCell(coord, mpt.x, mpt.y, true);
+      }
+    }
+  }
+
+  // Row labels (A..I) along left outer gutter
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    const rawY = TOP_Y + (BOARD_SIZE - 1 - r) * ROW_H;
+    const y = flipped ? 2 * BOARD_MID_Y - rawY : rawY;
+    const txt = el("text", {
+      x: 13,
+      y: (y + 4.5).toFixed(1),
+      "text-anchor": "middle",
+      "font-family": "Space Grotesk, sans-serif",
+      "font-size": 12.5,
+      "font-weight": 700,
+      fill: "#475569",
+    });
+    txt.textContent = ROW_LETTERS[r];
+    labelLayer.appendChild(txt);
+  }
+
+  // Cylindrical turquoise wraparound seams
+  for (const sx of [SEAM_LEFT, SEAM_RIGHT]) {
+    seamLayer.appendChild(
+      el("line", {
+        x1: sx.toFixed(1),
+        y1: TOP_Y - R,
+        x2: sx.toFixed(1),
+        y2: BOTTOM_Y + R,
+        stroke: "#06B6D4",
+        "stroke-width": 2.4,
+        "stroke-dasharray": "6 5",
+        opacity: 0.78,
+      }),
+    );
+  }
+
+  // Last move subtle trajectory & active hover preview
+  if (state.lastMovePreview && !hoveredPreview) {
+    drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
+  }
+  if (hoveredPreview) {
+    drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
+  }
+
+  svg.appendChild(hexLayer);
+  svg.appendChild(seamLayer);
+  svg.appendChild(diceLayer);
+  svg.appendChild(previewLayer);
+  svg.appendChild(labelLayer);
+
+  container.replaceChildren(svg);
+}

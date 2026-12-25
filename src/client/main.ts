@@ -1,0 +1,928 @@
+import { chooseAiAction } from "../engine/ai";
+import { coordKey, coordToLabel, sameCoord } from "../engine/board";
+import { BRAND_NAME, PLAYER_NAMES } from "../engine/brand";
+import type { RematchVotes, RoomPlayers, Seat, ServerMessage } from "../engine/protocol";
+import {
+  applyAction,
+  createInitialState,
+  getLegalExchangesForDie,
+  getLegalMovesForDie,
+  getPlayerStats,
+} from "../engine/rules";
+import type {
+  Coord,
+  Difficulty,
+  ExchangeAction,
+  GameAction,
+  GameState,
+  MovePreview,
+  Player,
+} from "../engine/types";
+import { renderHexBoard } from "./board-svg";
+import {
+  OnlineRoomClient,
+  createOnlineRoom,
+  getSavedRoomToken,
+} from "./online";
+import { SoundEffects } from "./sound";
+
+type AppMode = "ai" | "local" | "online";
+
+const sound = new SoundEffects();
+
+let mode: AppMode = "ai";
+let difficulty: Difficulty = "medium";
+let state: GameState = createInitialState(1);
+let undoStack: GameState[] = [];
+let selectedCoord: Coord | null = null;
+let legalMoves: MovePreview[] = [];
+let legalExchanges: ExchangeAction[] = [];
+let hoveredPreview: MovePreview | null = null;
+let flipped = false;
+let aiTimer: number | null = null;
+let lastGameOverTurnKey = "";
+
+// Online session state
+let roomClient: OnlineRoomClient | null = null;
+let onlineRoomCode: string | null = null;
+let onlineSeat: Seat = 0;
+let onlinePlayers: RoomPlayers | null = null;
+let onlineRematch: RematchVotes = { 1: false, 2: false };
+let onlineConnStatus: "idle" | "connecting" | "open" | "closed" = "idle";
+let onlineError = "";
+
+// DOM references
+const byId = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+};
+
+const brandTitle = byId<HTMLHeadingElement>("brand-title");
+const difficultyGroup = byId<HTMLDivElement>("difficulty-group");
+const boardContainer = byId<HTMLDivElement>("board-container");
+const statusHeading = byId<HTMLHeadingElement>("status-heading");
+const statusText = byId<HTMLParagraphElement>("status-text");
+const btnNewGame = byId<HTMLButtonElement>("btn-new-game");
+const btnRules = byId<HTMLButtonElement>("btn-rules");
+const btnSound = byId<HTMLButtonElement>("btn-sound");
+const btnUndo = byId<HTMLButtonElement>("btn-undo");
+const btnFlip = byId<HTMLButtonElement>("btn-flip");
+const btnResign = byId<HTMLButtonElement>("btn-resign");
+const selectionPanel = byId<HTMLElement>("selection-panel");
+const selectionHeading = byId<HTMLHeadingElement>("selection-heading");
+const selectionText = byId<HTMLParagraphElement>("selection-text");
+const exchangeList = byId<HTMLDivElement>("exchange-list");
+const absorptionPanel = byId<HTMLElement>("absorption-panel");
+const absorptionText = byId<HTMLParagraphElement>("absorption-text");
+const historyList = byId<HTMLOListElement>("history-list");
+
+const onlinePanel = byId<HTMLElement>("online-panel");
+const onlineLobby = byId<HTMLDivElement>("online-lobby");
+const onlineActive = byId<HTMLDivElement>("online-active");
+const playerNameInput = byId<HTMLInputElement>("player-name-input");
+const btnCreateRoom = byId<HTMLButtonElement>("btn-create-room");
+const joinRoomForm = byId<HTMLFormElement>("join-room-form");
+const joinCodeInput = byId<HTMLInputElement>("join-code-input");
+const roomCodeDisplay = byId<HTMLDivElement>("room-code-display");
+const btnCopyLink = byId<HTMLButtonElement>("btn-copy-link");
+const presenceList = byId<HTMLDivElement>("presence-list");
+const onlineStatusNote = byId<HTMLParagraphElement>("online-status-note");
+const btnLeaveRoom = byId<HTMLButtonElement>("btn-leave-room");
+const onlineErrorEl = byId<HTMLParagraphElement>("online-error");
+
+const stripTop = byId<HTMLDivElement>("strip-top");
+const stripBottom = byId<HTMLDivElement>("strip-bottom");
+const nameTop = byId<HTMLSpanElement>("name-top");
+const nameBottom = byId<HTMLSpanElement>("name-bottom");
+const turnTop = byId<HTMLSpanElement>("turn-top");
+const turnBottom = byId<HTMLSpanElement>("turn-bottom");
+const countTop = byId<HTMLSpanElement>("count-top");
+const countBottom = byId<HTMLSpanElement>("count-bottom");
+const reserveTop = byId<HTMLSpanElement>("reserve-top");
+const reserveBottom = byId<HTMLSpanElement>("reserve-bottom");
+const sumTop = byId<HTMLSpanElement>("sum-top");
+const sumBottom = byId<HTMLSpanElement>("sum-bottom");
+
+const rulesDialog = byId<HTMLDialogElement>("rules-dialog");
+const gameoverDialog = byId<HTMLDialogElement>("gameover-dialog");
+const gameoverTitle = byId<HTMLHeadingElement>("gameover-title");
+const gameoverMessage = byId<HTMLParagraphElement>("gameover-message");
+const btnPlayAgain = byId<HTMLButtonElement>("btn-play-again");
+
+function initBrandAndFallbacks(): void {
+  brandTitle.textContent = BRAND_NAME;
+  document.title = `${BRAND_NAME} - Cylindrical Hex Dice Strategy`;
+
+  // Modern Web Guidance fallback for browsers lacking Invoker Commands
+  if (!("commandForElement" in HTMLButtonElement.prototype)) {
+    btnRules.addEventListener("click", () => rulesDialog.showModal());
+  }
+
+  // Modern Web Guidance fallback for browsers lacking <dialog closedby="any">
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const outside = (e: PointerEvent, dialog: HTMLDialogElement) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
+    };
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>(
+      'dialog[closedby="any"]',
+    )) {
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e, dialog);
+      });
+      dialog.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e, dialog)) dialog.close();
+      });
+    }
+  }
+
+  for (const dialog of [rulesDialog, gameoverDialog]) {
+    dialog.addEventListener("close", () => {
+      dialog.returnValue = "";
+    });
+  }
+
+  try {
+    const savedName = localStorage.getItem("pipshift_player_name");
+    if (savedName) playerNameInput.value = savedName;
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function activeActor(): Player {
+  return state.pendingAbsorption
+    ? state.pendingAbsorption.player
+    : state.currentPlayer;
+}
+
+function getInteractivePlayer(): Player | null {
+  if (state.winner !== null) return null;
+  const actor = activeActor();
+
+  if (mode === "ai") {
+    return actor === 1 ? 1 : null;
+  }
+  if (mode === "local") {
+    return actor;
+  }
+  if (mode === "online") {
+    if (!onlineRoomCode || onlineConnStatus !== "open") return null;
+    if (onlineSeat !== 1 && onlineSeat !== 2) return null;
+    return onlineSeat === actor ? actor : null;
+  }
+  return null;
+}
+
+function clearSelection(): void {
+  selectedCoord = null;
+  legalMoves = [];
+  legalExchanges = [];
+  hoveredPreview = null;
+}
+
+function cancelAiTimer(): void {
+  if (aiTimer !== null) {
+    window.clearTimeout(aiTimer);
+    aiTimer = null;
+  }
+}
+
+function playFeedbackForStateChange(prev: GameState, next: GameState): void {
+  if (next.winner !== null && prev.winner === null) {
+    sound.play("win");
+    return;
+  }
+  if (next.history.length > prev.history.length) {
+    const last = next.history[next.history.length - 1];
+    if (last.action.type === "exchange") {
+      sound.play("exchange");
+    } else if (next.lastMovePreview?.kind === "chamber") {
+      sound.play("split");
+    } else if (next.lastMovePreview && next.lastMovePreview.captures.length > 0) {
+      sound.play("capture");
+    } else if (next.lastMovePreview && next.lastMovePreview.bumps.length > 0) {
+      sound.play("bump");
+    } else {
+      sound.play("move");
+    }
+  } else if (prev.pendingAbsorption && !next.pendingAbsorption) {
+    sound.play("select");
+  }
+}
+
+function executeAction(action: GameAction): void {
+  if (mode === "online") {
+    if (!roomClient) return;
+    roomClient.sendAction(action);
+    clearSelection();
+    render();
+    return;
+  }
+
+  const prev = state;
+  try {
+    const next = applyAction(state, action);
+    undoStack.push(prev);
+    state = next;
+    clearSelection();
+    playFeedbackForStateChange(prev, next);
+    render();
+    maybeScheduleAiTurn();
+  } catch (err) {
+    statusText.textContent =
+      err instanceof Error ? err.message : "Could not complete that action.";
+  }
+}
+
+function maybeScheduleAiTurn(): void {
+  cancelAiTimer();
+  if (mode !== "ai" || state.winner !== null) return;
+  if (activeActor() !== 2) return;
+
+  const delay = difficulty === "easy" ? 360 : difficulty === "medium" ? 420 : 280;
+  aiTimer = window.setTimeout(() => {
+    aiTimer = null;
+    if (mode !== "ai" || state.winner !== null || activeActor() !== 2) return;
+    const prev = state;
+    const aiAction = chooseAiAction(state, difficulty);
+    const next = applyAction(state, aiAction);
+    state = next;
+    clearSelection();
+    playFeedbackForStateChange(prev, next);
+    render();
+    // If AI still needs to pick another tied absorption die, chain it.
+    if (state.winner === null && activeActor() === 2) {
+      maybeScheduleAiTurn();
+    }
+  }, delay);
+}
+
+function handleHexClick(coord: Coord): void {
+  const interactive = getInteractivePlayer();
+  if (interactive === null) return;
+
+  // Forced choice during tied pip absorption
+  if (state.pendingAbsorption) {
+    const eligible = state.pendingAbsorption.eligibleCoords.some((c) =>
+      sameCoord(c, coord),
+    );
+    if (eligible) {
+      executeAction({ type: "absorb", coord });
+    }
+    return;
+  }
+
+  // Clicking a legal move destination executes that move
+  if (selectedCoord) {
+    const matchingMove = legalMoves.find((m) => sameCoord(m.to, coord));
+    if (matchingMove) {
+      executeAction({ type: "move", from: selectedCoord, dir: matchingMove.dir });
+      return;
+    }
+
+    if (sameCoord(selectedCoord, coord)) {
+      clearSelection();
+      render();
+      return;
+    }
+  }
+
+  // Clicking one of your own dice selects it
+  const die = state.board[coord.r][coord.c];
+  if (die && die.owner === interactive) {
+    selectedCoord = coord;
+    legalMoves = getLegalMovesForDie(state, coord);
+    legalExchanges = getLegalExchangesForDie(state, coord);
+    hoveredPreview = null;
+    sound.play("select");
+    render();
+    return;
+  }
+
+  clearSelection();
+  render();
+}
+
+function handleHexHover(preview: MovePreview | null): void {
+  if (hoveredPreview === preview) return;
+  hoveredPreview = preview;
+  renderBoardOnly();
+}
+
+function renderBoardOnly(): void {
+  const exchangePartners = collectUniquePartners(legalExchanges);
+  renderHexBoard(boardContainer, {
+    state,
+    selectedCoord,
+    legalMoves,
+    exchangePartners,
+    hoveredPreview,
+    flipped,
+    interactivePlayer: getInteractivePlayer(),
+    onHexClick: handleHexClick,
+    onHexHover: handleHexHover,
+  });
+}
+
+function collectUniquePartners(exchanges: ExchangeAction[]): Coord[] {
+  const seen = new Set<string>();
+  const out: Coord[] = [];
+  for (const ex of exchanges) {
+    const key = coordKey(ex.to);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(ex.to);
+    }
+  }
+  return out;
+}
+
+function playerDisplayName(player: Player): string {
+  if (mode === "online" && onlinePlayers) {
+    const rawName = onlinePlayers[player].name.trim();
+    if (!rawName || rawName.toLowerCase() === PLAYER_NAMES[player].toLowerCase()) {
+      return PLAYER_NAMES[player];
+    }
+    return `${rawName} (${PLAYER_NAMES[player]})`;
+  }
+  if (mode === "ai") {
+    return player === 1
+      ? `${PLAYER_NAMES[1]} (You)`
+      : `${PLAYER_NAMES[2]} (AI · ${difficulty[0].toUpperCase()}${difficulty.slice(1)})`;
+  }
+  return PLAYER_NAMES[player];
+}
+
+function renderPlayerStrips(): void {
+  const topPlayer: Player = flipped ? 1 : 2;
+  const bottomPlayer: Player = flipped ? 2 : 1;
+  const actor = activeActor();
+
+  const applyStrip = (
+    strip: HTMLDivElement,
+    player: Player,
+    nameEl: HTMLSpanElement,
+    turnEl: HTMLSpanElement,
+    countEl: HTMLSpanElement,
+    reserveEl: HTMLSpanElement,
+    sumEl: HTMLSpanElement,
+  ) => {
+    const stats = getPlayerStats(state.board, player);
+    strip.dataset.player = String(player);
+    const marker = strip.querySelector(".shape-marker");
+    if (marker) {
+      marker.className = `shape-marker marker-p${player}`;
+    }
+    const isActive = state.winner === null && actor === player;
+    strip.classList.toggle("is-active", isActive);
+    nameEl.textContent = playerDisplayName(player);
+    turnEl.textContent = isActive
+      ? state.pendingAbsorption
+        ? "Absorbing pips"
+        : "To move"
+      : "";
+    countEl.textContent = `${stats.onBoardCount} / 10 dice`;
+    reserveEl.textContent = `${stats.reserveCount} spare`;
+    sumEl.textContent = `${stats.totalPips} pips`;
+  };
+
+  applyStrip(stripTop, topPlayer, nameTop, turnTop, countTop, reserveTop, sumTop);
+  applyStrip(
+    stripBottom,
+    bottomPlayer,
+    nameBottom,
+    turnBottom,
+    countBottom,
+    reserveBottom,
+    sumBottom,
+  );
+}
+
+function renderStatusPanel(): void {
+  if (state.winner !== null) {
+    if (state.winner === "draw") {
+      statusHeading.textContent = "Draw";
+      statusText.textContent = "The same board position repeated three times.";
+    } else {
+      const winnerName = PLAYER_NAMES[state.winner];
+      const reasonMap: Record<NonNullable<GameState["winReason"]>, string> = {
+        attrition: "Opponent dropped to 4 dice and can no longer reach 25 pips.",
+        stalemate: "Opponent had no legal moves or pip transfers left.",
+        repetition: "Repeated position.",
+        resign: "Opponent resigned.",
+      };
+      statusHeading.textContent = `${winnerName} wins`;
+      statusText.textContent = state.winReason ? reasonMap[state.winReason] : "";
+    }
+  } else if (state.pendingAbsorption) {
+    const p = state.pendingAbsorption.player;
+    const isYours = getInteractivePlayer() === p;
+    statusHeading.textContent = `${PLAYER_NAMES[p]} absorbs pips`;
+    statusText.textContent = isYours
+      ? `Add ${state.pendingAbsorption.remaining} pip(s) by clicking a highlighted ${state.pendingAbsorption.eligibleMinValue}-pip die.`
+      : `Waiting for ${PLAYER_NAMES[p]} to choose which ${state.pendingAbsorption.eligibleMinValue}-pip die absorbs ${state.pendingAbsorption.remaining} pip(s).`;
+  } else {
+    const actor = state.currentPlayer;
+    if (mode === "ai" && actor === 2) {
+      statusHeading.textContent = "Violet AI is thinking";
+      statusText.textContent = "Evaluating best slide, push chain, or pip shift.";
+    } else if (mode === "online" && !onlineRoomCode) {
+      statusHeading.textContent = "Start an online match";
+      statusText.textContent = "Create a room link to invite a friend, or join with a code.";
+    } else if (mode === "online" && onlineSeat === 0) {
+      statusHeading.textContent = `${PLAYER_NAMES[actor]} to move`;
+      statusText.textContent = "You are spectating this live match.";
+    } else if (mode === "online" && onlineSeat !== actor) {
+      statusHeading.textContent = `Waiting for ${PLAYER_NAMES[actor]}`;
+      statusText.textContent = "Their move will appear here automatically.";
+    } else {
+      statusHeading.textContent = `${PLAYER_NAMES[actor]} to move`;
+      statusText.textContent =
+        "Pick one of your dice to preview slides, pushes, core splits, or pip shifts.";
+    }
+  }
+
+  btnUndo.hidden = mode === "online";
+  btnUndo.disabled = mode === "online" || undoStack.length === 0;
+  btnResign.hidden =
+    mode !== "online" ||
+    !onlineRoomCode ||
+    (onlineSeat !== 1 && onlineSeat !== 2) ||
+    state.winner !== null;
+  btnNewGame.hidden = mode === "online" && onlineRoomCode !== null;
+}
+
+function renderSelectionPanel(): void {
+  if (!selectedCoord || state.pendingAbsorption || state.winner !== null) {
+    selectionPanel.hidden = true;
+    return;
+  }
+
+  const die = state.board[selectedCoord.r][selectedCoord.c];
+  if (!die) {
+    selectionPanel.hidden = true;
+    return;
+  }
+
+  selectionPanel.hidden = false;
+  selectionHeading.textContent = `${coordToLabel(selectedCoord)} (${PLAYER_NAMES[die.owner]} ${die.value})`;
+
+  const quietCount = legalMoves.filter((m) => m.kind === "quiet").length;
+  const capCount = legalMoves.filter((m) => m.kind === "capture").length;
+  const bumpCount = legalMoves.filter((m) => m.kind === "bump").length;
+  const chCount = legalMoves.filter((m) => m.kind === "chamber").length;
+
+  const parts: string[] = [];
+  if (quietCount > 0) parts.push(`${quietCount} slide${quietCount === 1 ? "" : "s"}`);
+  if (capCount > 0) parts.push(`${capCount} capture${capCount === 1 ? "" : "s"}`);
+  if (bumpCount > 0) parts.push(`${bumpCount} push${bumpCount === 1 ? "" : "es"}`);
+  if (chCount > 0) parts.push(`${chCount} core split`);
+
+  selectionText.textContent =
+    parts.length > 0
+      ? `Available: ${parts.join(", ")}. Hover any target to preview the path.`
+      : legalExchanges.length > 0
+        ? "No legal slide from here, but you can shift pips below."
+        : "No legal slides or pip shifts for this die.";
+
+  exchangeList.replaceChildren();
+  if (legalExchanges.length > 0) {
+    const groups = new Map<string, ExchangeAction[]>();
+    for (const ex of legalExchanges) {
+      const k = coordKey(ex.to);
+      const list = groups.get(k) ?? [];
+      list.push(ex);
+      groups.set(k, list);
+    }
+
+    for (const list of groups.values()) {
+      const target = list[0].to;
+      const partnerDie = state.board[target.r][target.c];
+      if (!partnerDie) continue;
+
+      const pairDiv = document.createElement("div");
+      pairDiv.className = "exchange-pair";
+
+      const labelDiv = document.createElement("div");
+      labelDiv.className = "exchange-label";
+      labelDiv.textContent = `Give pips to ${coordToLabel(target)} (currently ${die.value} / ${partnerDie.value})`;
+      pairDiv.appendChild(labelDiv);
+
+      const optsDiv = document.createElement("div");
+      optsDiv.className = "exchange-options";
+      for (const ex of list) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "exchange-btn";
+        btn.textContent = `-${ex.amount} → ${die.value - ex.amount} / ${partnerDie.value + ex.amount}`;
+        btn.addEventListener("click", () => executeAction(ex));
+        optsDiv.appendChild(btn);
+      }
+      pairDiv.appendChild(optsDiv);
+      exchangeList.appendChild(pairDiv);
+    }
+  }
+}
+
+function renderAbsorptionPanel(): void {
+  if (!state.pendingAbsorption || state.winner !== null) {
+    absorptionPanel.hidden = true;
+    return;
+  }
+  absorptionPanel.hidden = false;
+  const labels = state.pendingAbsorption.eligibleCoords
+    .map(coordToLabel)
+    .join(", ");
+  absorptionText.textContent = `${state.pendingAbsorption.remaining} pip(s) remaining. Eligible ${state.pendingAbsorption.eligibleMinValue}-pip dice: ${labels}.`;
+}
+
+function renderHistory(): void {
+  historyList.replaceChildren();
+  if (state.history.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "history-empty";
+    empty.textContent = "No moves yet.";
+    historyList.appendChild(empty);
+    return;
+  }
+
+  for (const entry of state.history.slice().reverse()) {
+    const li = document.createElement("li");
+    li.className = "history-item";
+
+    const main = document.createElement("div");
+    main.className = "history-main";
+
+    const num = document.createElement("span");
+    num.className = "history-num";
+    num.textContent = `#${entry.turnNumber}`;
+    main.appendChild(num);
+
+    const pSpan = document.createElement("span");
+    pSpan.className = entry.player === 1 ? "history-p1" : "history-p2";
+    pSpan.textContent = PLAYER_NAMES[entry.player];
+    main.appendChild(pSpan);
+
+    const moveSpan = document.createElement("span");
+    moveSpan.textContent = entry.notation;
+    main.appendChild(moveSpan);
+    li.appendChild(main);
+
+    if (entry.notes.length > 0) {
+      const notes = document.createElement("div");
+      notes.className = "history-notes";
+      notes.textContent = entry.notes.join(" · ");
+      li.appendChild(notes);
+    }
+
+    historyList.appendChild(li);
+  }
+}
+
+function renderOnlinePanel(): void {
+  onlinePanel.hidden = mode !== "online";
+  if (mode !== "online") return;
+
+  const hasRoom = onlineRoomCode !== null;
+  onlineLobby.hidden = hasRoom;
+  onlineActive.hidden = !hasRoom;
+
+  if (onlineError) {
+    onlineErrorEl.hidden = false;
+    onlineErrorEl.textContent = onlineError;
+  } else {
+    onlineErrorEl.hidden = true;
+  }
+
+  if (!hasRoom) return;
+
+  roomCodeDisplay.textContent = onlineRoomCode ?? "";
+  presenceList.replaceChildren();
+
+  for (const seat of [1, 2] as const) {
+    const info = onlinePlayers?.[seat];
+    const row = document.createElement("div");
+    row.className = "presence-item";
+
+    const left = document.createElement("div");
+    left.className = "presence-left";
+    const marker = document.createElement("span");
+    marker.className = `shape-marker marker-p${seat}`;
+    left.appendChild(marker);
+    const label = document.createElement("span");
+    label.textContent = `${info?.name ?? PLAYER_NAMES[seat]}${onlineSeat === seat ? " (You)" : ""}`;
+    left.appendChild(label);
+
+    const status = document.createElement("span");
+    status.className = "presence-state";
+    status.textContent = info?.connected ? "Connected" : "Waiting";
+    row.appendChild(left);
+    row.appendChild(status);
+    presenceList.appendChild(row);
+  }
+
+  if (onlineConnStatus === "connecting") {
+    onlineStatusNote.textContent = "Connecting to room...";
+  } else if (onlineConnStatus === "closed") {
+    onlineStatusNote.textContent = "Disconnected. Refresh or rejoin to reconnect.";
+  } else if (onlineSeat === 0) {
+    onlineStatusNote.textContent = "Room is full. You are viewing as a spectator.";
+  } else if (state.winner !== null) {
+    const myVote = onlineRematch[onlineSeat];
+    const oppVote = onlineRematch[onlineSeat === 1 ? 2 : 1];
+    if (myVote && !oppVote) {
+      onlineStatusNote.textContent = "Rematch requested. Waiting for opponent.";
+    } else if (!myVote && oppVote) {
+      onlineStatusNote.textContent = "Your opponent wants a rematch!";
+    } else {
+      onlineStatusNote.textContent = "Match complete.";
+    }
+  } else if (!onlinePlayers?.[2].connected && onlineSeat === 1) {
+    onlineStatusNote.textContent = "Share the link so a friend can join as Violet.";
+  } else {
+    onlineStatusNote.textContent = "Live match synced across both players.";
+  }
+}
+
+function maybeOpenGameOverDialog(): void {
+  if (state.winner === null) {
+    lastGameOverTurnKey = "";
+    return;
+  }
+  const key = `${mode}:${onlineRoomCode ?? "local"}:${state.turnNumber}:${state.winner}`;
+  if (key === lastGameOverTurnKey) return;
+  lastGameOverTurnKey = key;
+
+  if (state.winner === "draw") {
+    gameoverTitle.textContent = "It's a draw";
+    gameoverMessage.textContent = "Both players repeated the same board position three times.";
+  } else {
+    gameoverTitle.textContent = `${PLAYER_NAMES[state.winner]} wins!`;
+    gameoverMessage.textContent =
+      state.winReason === "attrition"
+        ? `The opponent dropped to 4 dice and can no longer reach a total of 25 pips.`
+        : state.winReason === "resign"
+          ? "The opponent resigned the match."
+          : "The opponent had no legal moves or pip transfers left.";
+  }
+
+  btnPlayAgain.textContent = mode === "online" ? "Request rematch" : "Play again";
+  if (!gameoverDialog.open) {
+    gameoverDialog.showModal();
+  }
+}
+
+function render(): void {
+  difficultyGroup.hidden = mode !== "ai";
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.mode === mode));
+  }
+  for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-difficulty]")) {
+    btn.setAttribute(
+      "aria-pressed",
+      String(btn.dataset.difficulty === difficulty),
+    );
+  }
+
+  renderPlayerStrips();
+  renderBoardOnly();
+  renderStatusPanel();
+  renderSelectionPanel();
+  renderAbsorptionPanel();
+  renderHistory();
+  renderOnlinePanel();
+  maybeOpenGameOverDialog();
+}
+
+function startFreshLocalGame(): void {
+  cancelAiTimer();
+  state = createInitialState(1);
+  undoStack = [];
+  clearSelection();
+  lastGameOverTurnKey = "";
+  if (gameoverDialog.open) gameoverDialog.close();
+  render();
+}
+
+function connectToRoom(roomCode: string): void {
+  const cleanCode = roomCode.trim().toUpperCase();
+  if (!/^[A-Z0-9]{4,10}$/.test(cleanCode)) {
+    onlineError = "Enter a valid room code (4 to 10 letters or numbers).";
+    render();
+    return;
+  }
+
+  onlineError = "";
+  const playerName = playerNameInput.value.trim();
+  if (playerName) {
+    try {
+      localStorage.setItem("pipshift_player_name", playerName);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  if (roomClient) {
+    roomClient.disconnect();
+    roomClient = null;
+  }
+
+  onlineRoomCode = cleanCode;
+  const nextUrl = new URL(location.href);
+  nextUrl.searchParams.set("room", cleanCode);
+  history.replaceState(null, "", nextUrl.toString());
+
+  const token = getSavedRoomToken(cleanCode);
+  roomClient = new OnlineRoomClient(
+    cleanCode,
+    (msg: ServerMessage) => handleServerMessage(msg),
+    (status) => {
+      onlineConnStatus = status;
+      render();
+    },
+  );
+  roomClient.connect(token, playerName);
+  render();
+}
+
+function handleServerMessage(msg: ServerMessage): void {
+  if (msg.type === "error") {
+    onlineError = msg.message;
+    render();
+    return;
+  }
+
+  onlineError = "";
+  const prev = state;
+
+  if (msg.type === "welcome") {
+    onlineRoomCode = msg.roomCode;
+    onlineSeat = msg.seat;
+    onlinePlayers = msg.players;
+    onlineRematch = msg.rematch;
+    state = msg.state;
+    flipped = onlineSeat === 2;
+    clearSelection();
+    render();
+    return;
+  }
+
+  if (msg.type === "state") {
+    onlinePlayers = msg.players;
+    onlineRematch = msg.rematch;
+    state = msg.state;
+    clearSelection();
+    playFeedbackForStateChange(prev, state);
+    render();
+  }
+}
+
+function leaveOnlineRoom(): void {
+  if (roomClient) {
+    roomClient.disconnect();
+    roomClient = null;
+  }
+  onlineRoomCode = null;
+  onlineSeat = 0;
+  onlinePlayers = null;
+  onlineRematch = { 1: false, 2: false };
+  onlineConnStatus = "idle";
+  onlineError = "";
+  flipped = false;
+
+  const nextUrl = new URL(location.href);
+  nextUrl.searchParams.delete("room");
+  history.replaceState(null, "", nextUrl.toString());
+  startFreshLocalGame();
+}
+
+// Wire event listeners
+for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
+  btn.addEventListener("click", () => {
+    const nextMode = btn.dataset.mode as AppMode;
+    if (nextMode === mode) return;
+    cancelAiTimer();
+    if (mode === "online" && roomClient) {
+      roomClient.disconnect();
+      roomClient = null;
+      onlineRoomCode = null;
+      onlineSeat = 0;
+      onlinePlayers = null;
+      onlineConnStatus = "idle";
+      flipped = false;
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.delete("room");
+      history.replaceState(null, "", nextUrl.toString());
+    }
+    mode = nextMode;
+    onlineError = "";
+    startFreshLocalGame();
+  });
+}
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-difficulty]")) {
+  btn.addEventListener("click", () => {
+    difficulty = btn.dataset.difficulty as Difficulty;
+    render();
+  });
+}
+
+btnNewGame.addEventListener("click", () => {
+  startFreshLocalGame();
+});
+
+btnSound.addEventListener("click", () => {
+  const next = !sound.isEnabled();
+  sound.setEnabled(next);
+  btnSound.setAttribute("aria-pressed", String(next));
+  btnSound.textContent = next ? "Sound on" : "Sound off";
+});
+
+btnUndo.addEventListener("click", () => {
+  if (mode === "online" || undoStack.length === 0) return;
+  cancelAiTimer();
+  state = undoStack.pop()!;
+  clearSelection();
+  lastGameOverTurnKey = "";
+  render();
+});
+
+btnFlip.addEventListener("click", () => {
+  flipped = !flipped;
+  render();
+});
+
+btnResign.addEventListener("click", () => {
+  if (mode === "online" && roomClient) {
+    roomClient.sendResign();
+  }
+});
+
+btnPlayAgain.addEventListener("click", () => {
+  if (mode === "online") {
+    if (roomClient) roomClient.sendRematch();
+    gameoverDialog.close();
+    render();
+    return;
+  }
+  startFreshLocalGame();
+});
+
+btnCreateRoom.addEventListener("click", async () => {
+  onlineError = "";
+  btnCreateRoom.disabled = true;
+  try {
+    const name = playerNameInput.value.trim();
+    const created = await createOnlineRoom(name);
+    connectToRoom(created.roomCode);
+  } catch (err) {
+    onlineError =
+      err instanceof Error ? err.message : "Could not create room.";
+    render();
+  } finally {
+    btnCreateRoom.disabled = false;
+  }
+});
+
+joinRoomForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  connectToRoom(joinCodeInput.value);
+});
+
+btnCopyLink.addEventListener("click", async () => {
+  if (!onlineRoomCode) return;
+  const link = `${location.origin}/?room=${onlineRoomCode}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    btnCopyLink.textContent = "Copied!";
+    window.setTimeout(() => {
+      btnCopyLink.textContent = "Copy link";
+    }, 1800);
+  } catch {
+    onlineStatusNote.textContent = `Invite link: ${link}`;
+  }
+});
+
+btnLeaveRoom.addEventListener("click", () => {
+  leaveOnlineRoom();
+});
+
+// Boot
+initBrandAndFallbacks();
+const urlRoom = new URL(location.href).searchParams.get("room");
+if (urlRoom && /^[A-Za-z0-9]{4,10}$/.test(urlRoom)) {
+  mode = "online";
+  render();
+  connectToRoom(urlRoom);
+} else {
+  render();
+}

@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+dist/
+public/app.js
+public/app.js.map
+.env
+.dev.vars

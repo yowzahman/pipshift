@@ -1,0 +1,24 @@
+{
+  "name": "pipshift",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tactical cylindrical hex dice strategy game powered by Cloudflare Workers and Durable Objects",
+  "type": "module",
+  "scripts": {
+    "build:client": "esbuild src/client/main.ts --bundle --format=esm --minify --sourcemap --outfile=public/app.js",
+    "build:worker": "esbuild src/worker/index.ts --bundle --format=esm --minify --external:cloudflare:workers --outfile=dist/worker.js",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run build:client && npm run typecheck && npm test",
+    "dev": "npm run build:client && wrangler dev",
+    "deploy": "npm run build:client && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "esbuild": "^0.28.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

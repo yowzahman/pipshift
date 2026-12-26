@@ -190,27 +190,6 @@ export function buildDieNode(
     }),
   );
 
-  // Non-color shape marker in top-left rim corner (circle = Tangerine, diamond = Violet)
-  if (die.owner === 1) {
-    g.appendChild(
-      el("circle", {
-        cx: -half + 5.5,
-        cy: -half + 5.5,
-        r: 2.1,
-        fill: "#FFE6D1",
-        opacity: 0.85,
-      }),
-    );
-  } else {
-    g.appendChild(
-      el("polygon", {
-        points: `${-half + 5.5},${-half + 3} ${-half + 8},${-half + 5.5} ${-half + 5.5},${-half + 8} ${-half + 3},${-half + 5.5}`,
-        fill: "#E9D5FF",
-        opacity: 0.85,
-      }),
-    );
-  }
-
   // Pips
   const pips = PIP_LAYOUTS[die.value] ?? [];
   const spread = size * 0.44;

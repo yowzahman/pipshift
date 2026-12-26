@@ -47,6 +47,7 @@ let animationsEnabled = true;
 let activeAnimation: ActiveAnimationHandle | null = null;
 let activeDrag: DragControllerHandle | null = null;
 let pendingPipShiftActions: ExchangeAction[] = [];
+let pendingPromptTimer: number | null = null;
 let aiTimer: number | null = null;
 let lastGameOverTurnKey = "";
 
@@ -270,6 +271,10 @@ function playFeedbackForStateChange(prev: GameState, next: GameState): void {
 }
 
 function closePipShiftDialog(): void {
+  if (pendingPromptTimer !== null) {
+    window.clearTimeout(pendingPromptTimer);
+    pendingPromptTimer = null;
+  }
   pendingPipShiftActions = [];
   if (pipShiftDialog.open) {
     pipShiftDialog.close();
@@ -356,6 +361,25 @@ function openPipShiftPrompt(
     pipShiftDialog.showModal();
   }
   firstBtn?.focus();
+}
+
+function schedulePipShiftPrompt(
+  from: Coord,
+  to: Coord,
+  actions: ExchangeAction[],
+): void {
+  if (pendingPromptTimer !== null) {
+    window.clearTimeout(pendingPromptTimer);
+    pendingPromptTimer = null;
+  }
+  const dropState = state;
+  // Defer until after pointerup -> mouseup -> click finishes so the post-drag
+  // click lands on the SVG suppressor instead of the newly opened dialog backdrop.
+  pendingPromptTimer = window.setTimeout(() => {
+    pendingPromptTimer = null;
+    if (state !== dropState) return;
+    openPipShiftPrompt(from, to, actions);
+  }, 0);
 }
 
 function commitStateTransition(
@@ -539,8 +563,11 @@ function renderBoardOnly(extra?: {
       state,
       flipped,
       interactivePlayer,
-      isBlocked: () => activeAnimation !== null || pipShiftDialog.open,
-      onDrop: openPipShiftPrompt,
+      isBlocked: () =>
+        activeAnimation !== null ||
+        pipShiftDialog.open ||
+        pendingPromptTimer !== null,
+      onDrop: schedulePipShiftPrompt,
     });
   }
 

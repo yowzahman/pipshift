@@ -120,9 +120,12 @@
 
 @layer components {
   .app-shell {
-    max-width: 1240px;
+    max-width: 2200px;
     margin-inline: auto;
-    padding: 10px 16px 20px;
+    padding: 8px 18px 12px;
+    --board-aspect: 1.2691;
+    --board-chrome-h: 244px;
+    --board-scale: 1;
   }
 
   /* Compact single-line header */
@@ -132,8 +135,8 @@
     justify-content: space-between;
     gap: 12px 20px;
     flex-wrap: wrap;
-    padding-block-end: 10px;
-    margin-block-end: 10px;
+    padding-block-end: 8px;
+    margin-block-end: 8px;
     border-bottom: 1px solid var(--border-soft);
   }
 
@@ -273,7 +276,7 @@
   /* Main layout */
   .workspace {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 330px;
+    grid-template-columns: minmax(0, 1fr) clamp(290px, 21vw, 340px);
     gap: 16px;
     align-items: start;
   }
@@ -283,6 +286,17 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
+    width: 100%;
+    --board-fit-h: max(300px, calc(100dvh - var(--board-chrome-h, 244px)));
+    --board-target-w: max(
+      360px,
+      calc(
+        var(--board-fit-h) * var(--board-aspect, 1.2691) *
+          var(--board-scale, 1)
+      )
+    );
+    max-width: calc(var(--board-target-w) + 22px);
+    margin-inline: auto;
   }
 
   .player-strip {
@@ -401,7 +415,7 @@
 
   .board-svg-wrap {
     width: 100%;
-    max-width: 600px;
+    max-width: var(--board-target-w);
     margin-inline: auto;
     user-select: none;
     touch-action: manipulation;
@@ -483,6 +497,159 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+
+  .board-size-control {
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .board-size-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .board-size-label {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .board-size-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .board-size-value {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .board-size-reset {
+    border: 1px solid var(--border-soft);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    border-radius: 7px;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    transition: background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  .board-size-reset:hover:not(:disabled) {
+    background: #eef2ff;
+    border-color: var(--p2);
+    color: var(--p2-dark);
+  }
+
+  .board-size-reset:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .board-size-slider {
+    --slider-track-size: 0.4375rem;
+    --slider-thumb-size: 1.125rem;
+    --slider-track-radius: 999px;
+    --slider-thumb-radius: 50%;
+    --slider-track-color: #7f91a8;
+    --slider-fill-color: var(--p2);
+    --slider-thumb-color: var(--p2);
+    --slider-direction: to right;
+    --attr-min: 55;
+    --attr-max: 130;
+    --control-value: 100;
+    --slider-progress: calc(
+      progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+    );
+
+    appearance: none;
+    inline-size: 100%;
+    block-size: 2rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+
+    &:dir(rtl) {
+      --slider-direction: to left;
+    }
+  }
+
+  @supports not (opacity: progress(1, 0, 100)) {
+    .board-size-slider {
+      --slider-progress: calc(
+        (var(--control-value) - var(--attr-min)) /
+          (var(--attr-max) - var(--attr-min)) * 100%
+      );
+    }
+  }
+
+  /* WebKit/Blink slider parts */
+  .board-size-slider::-webkit-slider-runnable-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: linear-gradient(
+      var(--slider-direction),
+      var(--slider-fill-color) var(--slider-progress),
+      var(--slider-track-color) var(--slider-progress)
+    );
+  }
+
+  .board-size-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    margin-block-start: calc(
+      (var(--slider-track-size) - var(--slider-thumb-size)) / 2
+    );
+    border: 2px solid #ffffff;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 1px 4px rgba(23, 32, 51, 0.28);
+  }
+
+  /* Firefox slider parts */
+  .board-size-slider::-moz-range-track {
+    block-size: var(--slider-track-size);
+    border: 0;
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-track-color);
+  }
+
+  .board-size-slider::-moz-range-progress {
+    block-size: var(--slider-track-size);
+    border-radius: var(--slider-track-radius);
+    background: var(--slider-fill-color);
+  }
+
+  .board-size-slider::-moz-range-thumb {
+    inline-size: var(--slider-thumb-size);
+    block-size: var(--slider-thumb-size);
+    border: 2px solid #ffffff;
+    border-radius: var(--slider-thumb-radius);
+    background: var(--slider-thumb-color);
+    box-shadow: 0 1px 4px rgba(23, 32, 51, 0.28);
+  }
+
+  .board-size-slider:focus-visible {
+    outline: 3px solid var(--p2);
+    outline-offset: 2px;
+    border-radius: 6px;
   }
 
   .exchange-list {
@@ -632,7 +799,7 @@
 
   /* History list */
   .history-list {
-    max-height: 185px;
+    max-height: clamp(185px, 26dvh, 380px);
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -937,6 +1104,18 @@
     grid-template-columns: 1fr;
   }
 
+  .board-column {
+    max-width: none;
+  }
+
+  .board-svg-wrap {
+    max-width: 100%;
+  }
+
+  .board-size-control {
+    display: none;
+  }
+
   .side-rail {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -988,7 +1167,8 @@
   .hex-poly,
   .die-group,
   .exchange-btn,
-  .pipshift-pick-btn {
+  .pipshift-pick-btn,
+  .board-size-reset {
     transition: none;
   }
 }

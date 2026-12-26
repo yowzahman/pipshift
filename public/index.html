@@ -196,6 +196,37 @@
                 Resign
               </button>
             </div>
+            <div class="board-size-control" id="board-size-control">
+              <div class="board-size-header">
+                <label class="board-size-label" for="board-size-slider"
+                  >Board size</label
+                >
+                <div class="board-size-meta">
+                  <span class="board-size-value" id="board-size-value"
+                    >Fit (100%)</span
+                  >
+                  <button
+                    type="button"
+                    class="board-size-reset"
+                    id="btn-board-size-fit"
+                    aria-label="Reset board size to fill screen"
+                    disabled
+                  >
+                    Fit
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                id="board-size-slider"
+                class="board-size-slider"
+                min="55"
+                max="130"
+                step="5"
+                value="100"
+                aria-valuetext="Fit screen (100%)"
+              />
+            </div>
           </section>
 
           <section class="panel" id="online-panel" hidden>

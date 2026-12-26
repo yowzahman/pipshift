@@ -40,6 +40,10 @@ import { SoundEffects } from "./sound";
 type AppMode = "ai" | "local" | "online";
 
 const ANIMATE_STORAGE_KEY = "pipshift_animate";
+const BOARD_SIZE_STORAGE_KEY = "pipshift_board_size";
+const BOARD_SIZE_MIN = 55;
+const BOARD_SIZE_MAX = 130;
+const BOARD_SIZE_DEFAULT = 100;
 const sound = new SoundEffects();
 
 let mode: AppMode = "ai";
@@ -54,6 +58,7 @@ let legalExchanges: ExchangeAction[] = [];
 let hoveredPreview: MovePreview | null = null;
 let flipped = false;
 let animationsEnabled = true;
+let boardSizePercent = BOARD_SIZE_DEFAULT;
 let activeAnimation: ActiveAnimationHandle | null = null;
 let activeDrag: DragControllerHandle | null = null;
 let pendingPipShiftActions: ExchangeAction[] = [];
@@ -77,6 +82,11 @@ const byId = <T extends HTMLElement>(id: string): T => {
   return el as T;
 };
 
+const appShell = document.querySelector<HTMLDivElement>(".app-shell")!;
+const topbarEl = document.querySelector<HTMLElement>(".topbar")!;
+const boardPlateEl = document.querySelector<HTMLDivElement>(".board-plate")!;
+const edgeNoteTop = document.querySelector<HTMLDivElement>(".edge-note-top");
+const edgeNoteBottom = document.querySelector<HTMLDivElement>(".edge-note-bottom");
 const brandTitle = byId<HTMLHeadingElement>("brand-title");
 const difficultyGroup = byId<HTMLDivElement>("difficulty-group");
 const boardContainer = byId<HTMLDivElement>("board-container");
@@ -89,6 +99,9 @@ const btnSound = byId<HTMLButtonElement>("btn-sound");
 const btnUndo = byId<HTMLButtonElement>("btn-undo");
 const btnFlip = byId<HTMLButtonElement>("btn-flip");
 const btnResign = byId<HTMLButtonElement>("btn-resign");
+const boardSizeSlider = byId<HTMLInputElement>("board-size-slider");
+const boardSizeValue = byId<HTMLSpanElement>("board-size-value");
+const btnBoardSizeFit = byId<HTMLButtonElement>("btn-board-size-fit");
 const selectionPanel = byId<HTMLElement>("selection-panel");
 const selectionHeading = byId<HTMLHeadingElement>("selection-heading");
 const selectionText = byId<HTMLParagraphElement>("selection-text");
@@ -192,10 +205,88 @@ function initBrandAndFallbacks(): void {
     const savedName = localStorage.getItem("pipshift_player_name");
     if (savedName) playerNameInput.value = savedName;
     animationsEnabled = localStorage.getItem(ANIMATE_STORAGE_KEY) !== "0";
+    const savedSize = localStorage.getItem(BOARD_SIZE_STORAGE_KEY);
+    if (savedSize !== null) {
+      const parsed = Number(savedSize);
+      if (Number.isFinite(parsed)) {
+        boardSizePercent = clampBoardSize(parsed);
+      }
+    }
   } catch {
     // Ignore storage errors.
   }
   syncAnimateButton();
+  applyBoardSize(boardSizePercent, false);
+  syncBoardChromeHeight();
+  window.addEventListener("resize", syncBoardChromeHeight);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => syncBoardChromeHeight());
+    for (const target of [
+      topbarEl,
+      stripTop,
+      stripBottom,
+      edgeNoteTop,
+      edgeNoteBottom,
+    ]) {
+      if (target) ro.observe(target);
+    }
+  }
+}
+
+function clampBoardSize(raw: number): number {
+  const rounded = Math.round(raw / 5) * 5;
+  return Math.max(BOARD_SIZE_MIN, Math.min(BOARD_SIZE_MAX, rounded));
+}
+
+function applyBoardSize(percent: number, persist: boolean): void {
+  boardSizePercent = clampBoardSize(percent);
+  appShell.style.setProperty("--board-scale", String(boardSizePercent / 100));
+  boardSizeSlider.value = String(boardSizePercent);
+  boardSizeSlider.style.setProperty("--attr-min", String(BOARD_SIZE_MIN));
+  boardSizeSlider.style.setProperty("--attr-max", String(BOARD_SIZE_MAX));
+  boardSizeSlider.style.setProperty("--control-value", String(boardSizePercent));
+  const isFit = boardSizePercent === BOARD_SIZE_DEFAULT;
+  boardSizeValue.textContent = isFit ? "Fit (100%)" : `${boardSizePercent}%`;
+  boardSizeSlider.setAttribute(
+    "aria-valuetext",
+    isFit ? "Fit screen (100%)" : `${boardSizePercent}% of screen fit`,
+  );
+  btnBoardSizeFit.disabled = isFit;
+  if (persist) {
+    try {
+      localStorage.setItem(BOARD_SIZE_STORAGE_KEY, String(boardSizePercent));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
+function syncBoardChromeHeight(): void {
+  if (window.innerWidth <= 980) return;
+  const shellStyle = getComputedStyle(appShell);
+  const topbarStyle = getComputedStyle(topbarEl);
+  const plateStyle = getComputedStyle(boardPlateEl);
+  const shellPad =
+    parseFloat(shellStyle.paddingTop) + parseFloat(shellStyle.paddingBottom);
+  const topbarH =
+    topbarEl.getBoundingClientRect().height +
+    parseFloat(topbarStyle.marginBottom);
+  const stripsH =
+    stripTop.getBoundingClientRect().height +
+    stripBottom.getBoundingClientRect().height;
+  const plateChrome =
+    parseFloat(plateStyle.paddingTop) +
+    parseFloat(plateStyle.paddingBottom) +
+    parseFloat(plateStyle.borderTopWidth) +
+    parseFloat(plateStyle.borderBottomWidth);
+  const notesH =
+    (edgeNoteTop?.getBoundingClientRect().height ?? 0) +
+    (edgeNoteBottom?.getBoundingClientRect().height ?? 0);
+  // boardColumn gaps (2 * 8 = 16) + plate internal gaps (2 * 4 = 8) + 4px safety buffer
+  const chrome = shellPad + topbarH + stripsH + 16 + plateChrome + notesH + 8 + 4;
+  if (chrome > 100) {
+    appShell.style.setProperty("--board-chrome-h", `${Math.ceil(chrome)}px`);
+  }
 }
 
 function syncAnimateButton(): void {
@@ -1224,6 +1315,14 @@ btnFlip.addEventListener("click", () => {
   flipped = !flipped;
   persistAutoSave();
   render();
+});
+
+boardSizeSlider.addEventListener("input", () => {
+  applyBoardSize(Number(boardSizeSlider.value), true);
+});
+
+btnBoardSizeFit.addEventListener("click", () => {
+  applyBoardSize(BOARD_SIZE_DEFAULT, true);
 });
 
 btnResign.addEventListener("click", () => {

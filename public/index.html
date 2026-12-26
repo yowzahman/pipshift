@@ -177,8 +177,8 @@
           <section class="panel status-panel">
             <h2 class="panel-heading" id="status-heading">Tangerine to move</h2>
             <p class="status-text" id="status-text">
-              Pick one of your Tangerine dice to preview slides, pushes, core
-              splits, or pip shifts.
+              Click a die to slide, or drag a die onto a touching neighbor to
+              shift pips.
             </p>
             <div class="inline-actions" id="quick-actions">
               <button type="button" class="action-btn" id="btn-undo" disabled>
@@ -344,9 +344,10 @@
             diagonally at a matching angle.
           </li>
           <li>
-            <strong>Shift pips:</strong> Instead of sliding, pick two touching
-            friendly dice and move one or more pips between them while keeping
-            both faces between 1 and 6.
+            <strong>Shift pips:</strong> Instead of sliding, drag a die onto a
+            touching friendly die (or select it and pick a shift option) to move
+            one or more pips between them while keeping both faces between 1 and
+            6.
           </li>
         </ul>
         <h2>Landing effects</h2>
@@ -403,6 +404,34 @@
             <button type="submit" class="action-btn">View board</button>
           </form>
         </div>
+      </div>
+    </dialog>
+
+    <dialog
+      id="pipshift-dialog"
+      class="pipshift-dialog"
+      closedby="any"
+      aria-labelledby="pipshift-title"
+    >
+      <div class="dialog-header">
+        <h1 id="pipshift-title" class="dialog-title">Shift pips</h1>
+        <form method="dialog">
+          <button type="submit" class="action-btn" aria-label="Cancel pip shift">
+            Cancel
+          </button>
+        </form>
+      </div>
+      <div class="dialog-body pipshift-body">
+        <div class="pipshift-pair" id="pipshift-pair"></div>
+        <p class="pipshift-prompt" id="pipshift-prompt">
+          Choose how many pips to move:
+        </p>
+        <div
+          class="pipshift-buttons"
+          id="pipshift-options"
+          role="group"
+          aria-label="Number of pips to move"
+        ></div>
       </div>
     </dialog>
 

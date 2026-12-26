@@ -1,5 +1,5 @@
 import { chooseAiAction } from "../engine/ai";
-import { coordKey, coordToLabel, sameCoord } from "../engine/board";
+import { BOARD_SIZE, coordKey, coordToLabel, sameCoord } from "../engine/board";
 import { BRAND_NAME, PLAYER_NAMES } from "../engine/brand";
 import type { RematchVotes, RoomPlayers, Seat, ServerMessage } from "../engine/protocol";
 import {
@@ -26,6 +26,7 @@ import {
   createOnlineRoom,
   getSavedRoomToken,
 } from "./online";
+import { attachPipShiftDrag, type DragControllerHandle } from "./pip-shift-drag";
 import { SoundEffects } from "./sound";
 
 type AppMode = "ai" | "local" | "online";
@@ -44,6 +45,8 @@ let hoveredPreview: MovePreview | null = null;
 let flipped = false;
 let animationsEnabled = true;
 let activeAnimation: ActiveAnimationHandle | null = null;
+let activeDrag: DragControllerHandle | null = null;
+let pendingPipShiftActions: ExchangeAction[] = [];
 let aiTimer: number | null = null;
 let lastGameOverTurnKey = "";
 
@@ -116,6 +119,11 @@ const gameoverTitle = byId<HTMLHeadingElement>("gameover-title");
 const gameoverMessage = byId<HTMLParagraphElement>("gameover-message");
 const btnPlayAgain = byId<HTMLButtonElement>("btn-play-again");
 
+const pipShiftDialog = byId<HTMLDialogElement>("pipshift-dialog");
+const pipShiftTitle = byId<HTMLHeadingElement>("pipshift-title");
+const pipShiftPair = byId<HTMLDivElement>("pipshift-pair");
+const pipShiftOptions = byId<HTMLDivElement>("pipshift-options");
+
 function initBrandAndFallbacks(): void {
   brandTitle.textContent = BRAND_NAME;
   document.title = `${BRAND_NAME} - Cylindrical Hex Dice Strategy`;
@@ -149,11 +157,25 @@ function initBrandAndFallbacks(): void {
     }
   }
 
-  for (const dialog of [rulesDialog, gameoverDialog]) {
+  for (const dialog of [rulesDialog, gameoverDialog, pipShiftDialog]) {
     dialog.addEventListener("close", () => {
       dialog.returnValue = "";
+      if (dialog === pipShiftDialog) {
+        pendingPipShiftActions = [];
+      }
     });
   }
+
+  pipShiftDialog.addEventListener("keydown", (e) => {
+    if (!pipShiftDialog.open) return;
+    if (!/^[1-5]$/.test(e.key)) return;
+    const amount = Number(e.key);
+    const match = pendingPipShiftActions.find((ex) => ex.amount === amount);
+    if (!match) return;
+    e.preventDefault();
+    closePipShiftDialog();
+    executeAction(match);
+  });
 
   try {
     const savedName = localStorage.getItem("pipshift_player_name");
@@ -247,11 +269,101 @@ function playFeedbackForStateChange(prev: GameState, next: GameState): void {
   }
 }
 
+function closePipShiftDialog(): void {
+  pendingPipShiftActions = [];
+  if (pipShiftDialog.open) {
+    pipShiftDialog.close();
+  }
+}
+
+function makeDieChip(owner: Player, value: number, label: string): HTMLDivElement {
+  const chip = document.createElement("div");
+  chip.className = "pipshift-die-chip";
+  chip.dataset.owner = String(owner);
+
+  const val = document.createElement("span");
+  val.className = "pipshift-die-val";
+  val.textContent = String(value);
+
+  const coordSpan = document.createElement("span");
+  coordSpan.textContent = label;
+
+  chip.appendChild(val);
+  chip.appendChild(coordSpan);
+  return chip;
+}
+
+function openPipShiftPrompt(
+  from: Coord,
+  to: Coord,
+  actions: ExchangeAction[],
+): void {
+  if (activeAnimation !== null || state.winner !== null || state.pendingAbsorption !== null) {
+    return;
+  }
+  const fromDie = state.board[from.r]?.[from.c];
+  const toDie = state.board[to.r]?.[to.c];
+  if (!fromDie || !toDie || actions.length === 0) return;
+
+  const fromLabel = coordToLabel(from);
+  const toLabel = coordToLabel(to);
+  pendingPipShiftActions = actions;
+  pipShiftTitle.textContent = `Shift pips: ${fromLabel} → ${toLabel}`;
+
+  const arrow = document.createElement("span");
+  arrow.className = "pipshift-arrow";
+  arrow.setAttribute("aria-hidden", "true");
+  arrow.textContent = "→";
+  pipShiftPair.replaceChildren(
+    makeDieChip(fromDie.owner, fromDie.value, fromLabel),
+    arrow,
+    makeDieChip(toDie.owner, toDie.value, toLabel),
+  );
+
+  pipShiftOptions.replaceChildren();
+  let firstBtn: HTMLButtonElement | null = null;
+  for (const ex of actions) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pipshift-pick-btn";
+    const nextFrom = fromDie.value - ex.amount;
+    const nextTo = toDie.value + ex.amount;
+    btn.setAttribute(
+      "aria-label",
+      `Move ${ex.amount} pip${ex.amount === 1 ? "" : "s"} from ${fromLabel} to ${toLabel}, leaving ${nextFrom} and ${nextTo}`,
+    );
+
+    const num = document.createElement("span");
+    num.className = "pipshift-pick-num";
+    num.textContent = String(ex.amount);
+
+    const result = document.createElement("span");
+    result.className = "pipshift-pick-result";
+    result.textContent = `${nextFrom} / ${nextTo}`;
+
+    btn.appendChild(num);
+    btn.appendChild(result);
+    btn.addEventListener("click", () => {
+      closePipShiftDialog();
+      executeAction(ex);
+    });
+    if (!firstBtn) firstBtn = btn;
+    pipShiftOptions.appendChild(btn);
+  }
+
+  sound.play("select");
+  if (!pipShiftDialog.open) {
+    pipShiftDialog.showModal();
+  }
+  firstBtn?.focus();
+}
+
 function commitStateTransition(
   prev: GameState,
   next: GameState,
   onComplete?: () => void,
 ): void {
+  closePipShiftDialog();
   abortAnimation();
   state = next;
   clearSelection();
@@ -382,20 +494,57 @@ function renderBoardOnly(extra?: {
   hiddenDieCoords?: ReadonlySet<string>;
   hideLastMoveOverlay?: boolean;
 }): SVGSVGElement {
+  activeDrag?.cancel();
+  activeDrag = null;
+
+  const interactivePlayer = getInteractivePlayer();
+  const canDrag =
+    activeAnimation === null &&
+    interactivePlayer !== null &&
+    state.pendingAbsorption === null &&
+    state.winner === null;
+
+  const draggableGiverCoords = new Set<string>();
+  if (canDrag) {
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) {
+        const die = state.board[r][c];
+        if (!die || die.owner !== interactivePlayer) continue;
+        if (getLegalExchangesForDie(state, { r, c }).length > 0) {
+          draggableGiverCoords.add(coordKey({ r, c }));
+        }
+      }
+    }
+  }
+
   const exchangePartners = collectUniquePartners(legalExchanges);
-  return renderHexBoard(boardContainer, {
+  const svg = renderHexBoard(boardContainer, {
     state,
     selectedCoord,
     legalMoves,
     exchangePartners,
     hoveredPreview,
     flipped,
-    interactivePlayer: getInteractivePlayer(),
+    interactivePlayer,
     hiddenDieCoords: extra?.hiddenDieCoords,
     hideLastMoveOverlay: extra?.hideLastMoveOverlay,
+    draggableGiverCoords,
     onHexClick: handleHexClick,
     onHexHover: handleHexHover,
   });
+
+  if (canDrag) {
+    activeDrag = attachPipShiftDrag({
+      svg,
+      state,
+      flipped,
+      interactivePlayer,
+      isBlocked: () => activeAnimation !== null || pipShiftDialog.open,
+      onDrop: openPipShiftPrompt,
+    });
+  }
+
+  return svg;
 }
 
 function collectUniquePartners(exchanges: ExchangeAction[]): Coord[] {
@@ -512,7 +661,7 @@ function renderStatusPanel(): void {
     } else {
       statusHeading.textContent = `${PLAYER_NAMES[actor]} to move`;
       statusText.textContent =
-        "Pick one of your dice to preview slides, pushes, core splits, or pip shifts.";
+        "Click a die to slide, or drag a die onto a touching neighbor to shift pips.";
     }
   }
 
@@ -556,7 +705,7 @@ function renderSelectionPanel(): void {
     parts.length > 0
       ? `Available: ${parts.join(", ")}. Hover any target to preview the path.`
       : legalExchanges.length > 0
-        ? "No legal slide from here, but you can shift pips below."
+        ? "No legal slide from here. Drag onto a neighbor or pick a pip shift below."
         : "No legal slides or pip shifts for this die.";
 
   exchangeList.replaceChildren();
@@ -777,6 +926,7 @@ function render(): void {
 
 function startFreshLocalGame(): void {
   cancelAiTimer();
+  closePipShiftDialog();
   abortAnimation();
   state = createInitialState(1);
   undoStack = [];
@@ -843,6 +993,7 @@ function handleServerMessage(msg: ServerMessage): void {
   const prev = state;
 
   if (msg.type === "welcome") {
+    closePipShiftDialog();
     abortAnimation();
     onlineRoomCode = msg.roomCode;
     onlineSeat = msg.seat;
@@ -861,6 +1012,7 @@ function handleServerMessage(msg: ServerMessage): void {
 
     // Rematch reset
     if (msg.state.history.length === 0 && prev.history.length > 0) {
+      closePipShiftDialog();
       abortAnimation();
       state = msg.state;
       clearSelection();
@@ -895,6 +1047,7 @@ function handleServerMessage(msg: ServerMessage): void {
 }
 
 function leaveOnlineRoom(): void {
+  closePipShiftDialog();
   abortAnimation();
   if (roomClient) {
     roomClient.disconnect();
@@ -920,6 +1073,7 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
     const nextMode = btn.dataset.mode as AppMode;
     if (nextMode === mode) return;
     cancelAiTimer();
+    closePipShiftDialog();
     abortAnimation();
     if (mode === "online" && roomClient) {
       roomClient.disconnect();
@@ -973,6 +1127,7 @@ btnSound.addEventListener("click", () => {
 btnUndo.addEventListener("click", () => {
   if (mode === "online" || undoStack.length === 0) return;
   cancelAiTimer();
+  closePipShiftDialog();
   abortAnimation();
   state = undoStack.pop()!;
   clearSelection();

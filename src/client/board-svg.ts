@@ -546,6 +546,7 @@ export interface BoardRenderOptions {
   interactivePlayer: Player | null;
   hiddenDieCoords?: ReadonlySet<string>;
   hideLastMoveOverlay?: boolean;
+  draggableGiverCoords?: ReadonlySet<string>;
   onHexClick: (coord: Coord) => void;
   onHexHover: (preview: MovePreview | null) => void;
 }
@@ -564,6 +565,7 @@ export function renderHexBoard(
     interactivePlayer,
     hiddenDieCoords,
     hideLastMoveOverlay = false,
+    draggableGiverCoords,
     onHexClick,
     onHexHover,
   } = opts;
@@ -722,9 +724,12 @@ export function renderHexBoard(
     if (isAbsorbTarget) aria += ", click to reassign captured pips";
     else if (moveTarget) aria += `, ${moveTarget.kind} target`;
 
+    const isDraggable = Boolean(draggableGiverCoords?.has(key));
     const cellGroup = el("g", {
-      class: `hex-cell${clickable ? " is-clickable" : ""}`,
+      class: `hex-cell${clickable ? " is-clickable" : ""}${isDraggable ? " is-draggable" : ""}`,
       "data-coord": label,
+      "data-r": coord.r,
+      "data-c": coord.c,
       "data-mirror": isMirror ? "1" : "0",
       "aria-label": aria,
       opacity: isMirror ? 0.62 : 1,
@@ -925,6 +930,7 @@ export function renderHexBoard(
     drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
   }
 
+  const dragLayer = el("g", { class: "drag-layer", "pointer-events": "none" });
   const animLayer = el("g", { class: "anim-layer", "pointer-events": "none" });
 
   svg.appendChild(hexLayer);
@@ -932,6 +938,7 @@ export function renderHexBoard(
   svg.appendChild(diceLayer);
   svg.appendChild(previewLayer);
   svg.appendChild(labelLayer);
+  svg.appendChild(dragLayer);
   svg.appendChild(animLayer);
 
   container.replaceChildren(svg);

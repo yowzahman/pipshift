@@ -235,6 +235,11 @@
     transform: translateY(1px);
   }
 
+  .tool-btn[aria-pressed="false"] {
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+  }
+
   .action-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;

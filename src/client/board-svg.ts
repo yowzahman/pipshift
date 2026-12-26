@@ -6,6 +6,7 @@ import {
   DIR_SE,
   coordKey,
   coordToLabel,
+  getNeighbors,
   isChamber,
   sameCoord,
 } from "../engine/board";
@@ -24,6 +25,21 @@ const BOARD_MID_X = (SEAM_LEFT + SEAM_RIGHT) / 2;
 const BOARD_MID_Y = (TOP_Y + BOTTOM_Y) / 2;
 const VIEW_W = SEAM_RIGHT + 58;
 const VIEW_H = BOTTOM_Y + 50;
+
+export const BOARD_METRICS = {
+  R,
+  HEX_W,
+  ROW_H,
+  SEAM_LEFT,
+  SEAM_RIGHT,
+  BOARD_W: SEAM_RIGHT - SEAM_LEFT,
+  TOP_Y,
+  BOTTOM_Y,
+  BOARD_MID_X,
+  BOARD_MID_Y,
+  VIEW_W,
+  VIEW_H,
+} as const;
 
 const ROW_LETTERS = "ABCDEFGHI";
 
@@ -61,7 +77,7 @@ const PIP_LAYOUTS: Record<number, [number, number][]> = {
   ],
 };
 
-function el<K extends keyof SVGElementTagNameMap>(
+export function svgEl<K extends keyof SVGElementTagNameMap>(
   tag: K,
   attrs: Record<string, string | number> = {},
 ): SVGElementTagNameMap[K] {
@@ -72,7 +88,9 @@ function el<K extends keyof SVGElementTagNameMap>(
   return node;
 }
 
-function rawHexCenter(r: number, c: number): { x: number; y: number } {
+const el = svgEl;
+
+export function rawHexCenter(r: number, c: number): { x: number; y: number } {
   const rowOffset = r % 2 === 0 ? 0.5 * HEX_W : 0;
   return {
     x: SEAM_LEFT + rowOffset + c * HEX_W,
@@ -80,7 +98,7 @@ function rawHexCenter(r: number, c: number): { x: number; y: number } {
   };
 }
 
-function transformPoint(
+export function transformPoint(
   x: number,
   y: number,
   flipped: boolean,
@@ -92,7 +110,7 @@ function transformPoint(
   };
 }
 
-function hexCenter(
+export function hexCenter(
   coord: Coord,
   flipped: boolean,
 ): { x: number; y: number } {
@@ -111,7 +129,7 @@ function hexPoints(cx: number, cy: number, radius = R): string {
   return pts.join(" ");
 }
 
-function buildDieNode(
+export function buildDieNode(
   die: Die,
   cx: number,
   cy: number,
@@ -415,6 +433,109 @@ function drawPreviewOverlay(
   }
 }
 
+function drawLastExchangeOverlay(
+  layer: SVGGElement,
+  from: Coord,
+  to: Coord,
+  flipped: boolean,
+): void {
+  const segColor = "#4F46E5";
+  const strokeWidth = 3.2;
+  const opacity = 0.62;
+  const dash = "5 4";
+
+  const drawSeg = (
+    p1: { x: number; y: number },
+    p2: { x: number; y: number },
+    arrowEnd: boolean,
+  ) => {
+    layer.appendChild(
+      el("line", {
+        x1: p1.x.toFixed(2),
+        y1: p1.y.toFixed(2),
+        x2: p2.x.toFixed(2),
+        y2: p2.y.toFixed(2),
+        stroke: segColor,
+        "stroke-width": strokeWidth,
+        "stroke-linecap": "round",
+        "stroke-dasharray": dash,
+        opacity,
+      }),
+    );
+
+    if (arrowEnd) {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 4) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const ah = 9;
+        const aw = 5.5;
+        const tipX = p2.x - ux * 16;
+        const tipY = p2.y - uy * 16;
+        const bx = tipX - ux * ah;
+        const by = tipY - uy * ah;
+        layer.appendChild(
+          el("polygon", {
+            points: `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(bx - uy * aw).toFixed(2)},${(by + ux * aw).toFixed(2)} ${(bx + uy * aw).toFixed(2)},${(by - ux * aw).toFixed(2)}`,
+            fill: segColor,
+            opacity: 0.78,
+          }),
+        );
+      }
+    }
+  };
+
+  const neighbor = getNeighbors(from).find((n) => sameCoord(n.coord, to));
+  const raw1 = rawHexCenter(from.r, from.c);
+  const raw2 = rawHexCenter(to.r, to.c);
+
+  if (neighbor?.wrapped) {
+    const goingRight =
+      neighbor.dir === DIR_E ||
+      neighbor.dir === DIR_NE ||
+      neighbor.dir === DIR_SE;
+    const exitX = goingRight ? SEAM_RIGHT : SEAM_LEFT;
+    const enterX = goingRight ? SEAM_LEFT : SEAM_RIGHT;
+    const midY = (raw1.y + raw2.y) / 2;
+
+    const t1 = transformPoint(raw1.x, raw1.y, flipped);
+    const tExit = transformPoint(exitX, midY, flipped);
+    const tEnter = transformPoint(enterX, midY, flipped);
+    const t2 = transformPoint(raw2.x, raw2.y, flipped);
+
+    drawSeg(t1, tExit, false);
+    layer.appendChild(
+      el("circle", {
+        cx: tExit.x.toFixed(2),
+        cy: tExit.y.toFixed(2),
+        r: 4,
+        fill: "#06B6D4",
+        stroke: "#FFFFFF",
+        "stroke-width": 1.4,
+      }),
+    );
+    layer.appendChild(
+      el("circle", {
+        cx: tEnter.x.toFixed(2),
+        cy: tEnter.y.toFixed(2),
+        r: 4,
+        fill: "#06B6D4",
+        stroke: "#FFFFFF",
+        "stroke-width": 1.4,
+      }),
+    );
+    drawSeg(tEnter, t2, true);
+  } else {
+    drawSeg(
+      transformPoint(raw1.x, raw1.y, flipped),
+      transformPoint(raw2.x, raw2.y, flipped),
+      true,
+    );
+  }
+}
+
 export interface BoardRenderOptions {
   state: GameState;
   selectedCoord: Coord | null;
@@ -423,6 +544,8 @@ export interface BoardRenderOptions {
   hoveredPreview: MovePreview | null;
   flipped: boolean;
   interactivePlayer: Player | null;
+  hiddenDieCoords?: ReadonlySet<string>;
+  hideLastMoveOverlay?: boolean;
   onHexClick: (coord: Coord) => void;
   onHexHover: (preview: MovePreview | null) => void;
 }
@@ -430,7 +553,7 @@ export interface BoardRenderOptions {
 export function renderHexBoard(
   container: HTMLElement,
   opts: BoardRenderOptions,
-): void {
+): SVGSVGElement {
   const {
     state,
     selectedCoord,
@@ -439,6 +562,8 @@ export function renderHexBoard(
     hoveredPreview,
     flipped,
     interactivePlayer,
+    hiddenDieCoords,
+    hideLastMoveOverlay = false,
     onHexClick,
     onHexHover,
   } = opts;
@@ -449,6 +574,20 @@ export function renderHexBoard(
     role: "img",
     "aria-label": "9 by 9 cylindrical hexagonal game board",
   });
+
+  // Clip animated portal-wrapping dice cleanly inside cylinder region before row labels
+  const defs = el("defs");
+  const clipPath = el("clipPath", { id: "board-cylinder-clip" });
+  clipPath.appendChild(
+    el("rect", {
+      x: (SEAM_LEFT - 26).toFixed(1),
+      y: (TOP_Y - R - 20).toFixed(1),
+      width: (SEAM_RIGHT - SEAM_LEFT + 52).toFixed(1),
+      height: (BOTTOM_Y - TOP_Y + 2 * R + 40).toFixed(1),
+    }),
+  );
+  defs.appendChild(clipPath);
+  svg.appendChild(defs);
 
   // Rail bars for top & bottom ricochet edges
   const topRailY = TOP_Y - R - 7;
@@ -710,7 +849,7 @@ export function renderHexBoard(
 
     hexLayer.appendChild(cellGroup);
 
-    if (die) {
+    if (die && !hiddenDieCoords?.has(key)) {
       diceLayer.appendChild(
         buildDieNode(die, drawX, drawY, 37, isSel, isMirror),
       );
@@ -766,19 +905,35 @@ export function renderHexBoard(
     );
   }
 
-  // Last move subtle trajectory & active hover preview
-  if (state.lastMovePreview && !hoveredPreview) {
-    drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
+  // Last move subtle trajectory, last pip shift arrow, & active hover preview
+  if (!hideLastMoveOverlay && !hoveredPreview) {
+    if (state.lastMovePreview) {
+      drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
+    } else {
+      const lastEntry = state.history[state.history.length - 1];
+      if (lastEntry?.action.type === "exchange") {
+        drawLastExchangeOverlay(
+          previewLayer,
+          lastEntry.action.from,
+          lastEntry.action.to,
+          flipped,
+        );
+      }
+    }
   }
   if (hoveredPreview) {
     drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
   }
+
+  const animLayer = el("g", { class: "anim-layer", "pointer-events": "none" });
 
   svg.appendChild(hexLayer);
   svg.appendChild(seamLayer);
   svg.appendChild(diceLayer);
   svg.appendChild(previewLayer);
   svg.appendChild(labelLayer);
+  svg.appendChild(animLayer);
 
   container.replaceChildren(svg);
+  return svg;
 }

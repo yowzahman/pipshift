@@ -18,6 +18,8 @@ import type {
   MovePreview,
   Player,
 } from "../engine/types";
+import { buildAnimationPlan, hasBoardChanged } from "./animation-plan";
+import { playBoardAnimation, type ActiveAnimationHandle } from "./animator";
 import { renderHexBoard } from "./board-svg";
 import {
   OnlineRoomClient,
@@ -28,6 +30,7 @@ import { SoundEffects } from "./sound";
 
 type AppMode = "ai" | "local" | "online";
 
+const ANIMATE_STORAGE_KEY = "pipshift_animate";
 const sound = new SoundEffects();
 
 let mode: AppMode = "ai";
@@ -39,6 +42,8 @@ let legalMoves: MovePreview[] = [];
 let legalExchanges: ExchangeAction[] = [];
 let hoveredPreview: MovePreview | null = null;
 let flipped = false;
+let animationsEnabled = true;
+let activeAnimation: ActiveAnimationHandle | null = null;
 let aiTimer: number | null = null;
 let lastGameOverTurnKey = "";
 
@@ -65,6 +70,7 @@ const statusHeading = byId<HTMLHeadingElement>("status-heading");
 const statusText = byId<HTMLParagraphElement>("status-text");
 const btnNewGame = byId<HTMLButtonElement>("btn-new-game");
 const btnRules = byId<HTMLButtonElement>("btn-rules");
+const btnAnimate = byId<HTMLButtonElement>("btn-animate");
 const btnSound = byId<HTMLButtonElement>("btn-sound");
 const btnUndo = byId<HTMLButtonElement>("btn-undo");
 const btnFlip = byId<HTMLButtonElement>("btn-flip");
@@ -152,8 +158,31 @@ function initBrandAndFallbacks(): void {
   try {
     const savedName = localStorage.getItem("pipshift_player_name");
     if (savedName) playerNameInput.value = savedName;
+    animationsEnabled = localStorage.getItem(ANIMATE_STORAGE_KEY) !== "0";
   } catch {
     // Ignore storage errors.
+  }
+  syncAnimateButton();
+}
+
+function syncAnimateButton(): void {
+  btnAnimate.setAttribute("aria-pressed", String(animationsEnabled));
+  btnAnimate.textContent = animationsEnabled ? "Animate on" : "Animate off";
+}
+
+function abortAnimation(): void {
+  if (activeAnimation) {
+    const anim = activeAnimation;
+    activeAnimation = null;
+    anim.abort();
+  }
+}
+
+function flushAnimation(): void {
+  if (activeAnimation) {
+    const anim = activeAnimation;
+    activeAnimation = null;
+    anim.flush();
   }
 }
 
@@ -218,7 +247,37 @@ function playFeedbackForStateChange(prev: GameState, next: GameState): void {
   }
 }
 
+function commitStateTransition(
+  prev: GameState,
+  next: GameState,
+  onComplete?: () => void,
+): void {
+  abortAnimation();
+  state = next;
+  clearSelection();
+  playFeedbackForStateChange(prev, next);
+
+  const plan = animationsEnabled ? buildAnimationPlan(prev, next) : null;
+  if (!plan) {
+    render();
+    onComplete?.();
+    return;
+  }
+
+  renderControlsAndPanels(false);
+  const svg = renderBoardOnly({
+    hiddenDieCoords: new Set(plan.hiddenCoords),
+    hideLastMoveOverlay: true,
+  });
+  activeAnimation = playBoardAnimation(svg, plan, flipped, () => {
+    activeAnimation = null;
+    render();
+    onComplete?.();
+  });
+}
+
 function executeAction(action: GameAction): void {
+  if (activeAnimation !== null) return;
   if (mode === "online") {
     if (!roomClient) return;
     roomClient.sendAction(action);
@@ -231,11 +290,7 @@ function executeAction(action: GameAction): void {
   try {
     const next = applyAction(state, action);
     undoStack.push(prev);
-    state = next;
-    clearSelection();
-    playFeedbackForStateChange(prev, next);
-    render();
-    maybeScheduleAiTurn();
+    commitStateTransition(prev, next, maybeScheduleAiTurn);
   } catch (err) {
     statusText.textContent =
       err instanceof Error ? err.message : "Could not complete that action.";
@@ -247,25 +302,30 @@ function maybeScheduleAiTurn(): void {
   if (mode !== "ai" || state.winner !== null) return;
   if (activeActor() !== 2) return;
 
-  const delay = difficulty === "easy" ? 360 : difficulty === "medium" ? 420 : 280;
+  const delay = animationsEnabled
+    ? 200
+    : difficulty === "easy"
+      ? 360
+      : difficulty === "medium"
+        ? 420
+        : 280;
   aiTimer = window.setTimeout(() => {
     aiTimer = null;
     if (mode !== "ai" || state.winner !== null || activeActor() !== 2) return;
     const prev = state;
     const aiAction = chooseAiAction(state, difficulty);
     const next = applyAction(state, aiAction);
-    state = next;
-    clearSelection();
-    playFeedbackForStateChange(prev, next);
-    render();
-    // If AI still needs to pick another tied absorption die, chain it.
-    if (state.winner === null && activeActor() === 2) {
-      maybeScheduleAiTurn();
-    }
+    commitStateTransition(prev, next, () => {
+      // If AI still needs to pick another tied absorption die, chain it.
+      if (state.winner === null && activeActor() === 2) {
+        maybeScheduleAiTurn();
+      }
+    });
   }, delay);
 }
 
 function handleHexClick(coord: Coord): void {
+  if (activeAnimation !== null) return;
   const interactive = getInteractivePlayer();
   if (interactive === null) return;
 
@@ -312,14 +372,18 @@ function handleHexClick(coord: Coord): void {
 }
 
 function handleHexHover(preview: MovePreview | null): void {
+  if (activeAnimation !== null) return;
   if (hoveredPreview === preview) return;
   hoveredPreview = preview;
   renderBoardOnly();
 }
 
-function renderBoardOnly(): void {
+function renderBoardOnly(extra?: {
+  hiddenDieCoords?: ReadonlySet<string>;
+  hideLastMoveOverlay?: boolean;
+}): SVGSVGElement {
   const exchangePartners = collectUniquePartners(legalExchanges);
-  renderHexBoard(boardContainer, {
+  return renderHexBoard(boardContainer, {
     state,
     selectedCoord,
     legalMoves,
@@ -327,6 +391,8 @@ function renderBoardOnly(): void {
     hoveredPreview,
     flipped,
     interactivePlayer: getInteractivePlayer(),
+    hiddenDieCoords: extra?.hiddenDieCoords,
+    hideLastMoveOverlay: extra?.hideLastMoveOverlay,
     onHexClick: handleHexClick,
     onHexHover: handleHexHover,
   });
@@ -680,7 +746,7 @@ function maybeOpenGameOverDialog(): void {
   }
 }
 
-function render(): void {
+function renderControlsAndPanels(includeGameOver = true): void {
   difficultyGroup.hidden = mode !== "ai";
 
   for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
@@ -694,17 +760,24 @@ function render(): void {
   }
 
   renderPlayerStrips();
-  renderBoardOnly();
   renderStatusPanel();
   renderSelectionPanel();
   renderAbsorptionPanel();
   renderHistory();
   renderOnlinePanel();
-  maybeOpenGameOverDialog();
+  if (includeGameOver) {
+    maybeOpenGameOverDialog();
+  }
+}
+
+function render(): void {
+  renderControlsAndPanels(true);
+  renderBoardOnly();
 }
 
 function startFreshLocalGame(): void {
   cancelAiTimer();
+  abortAnimation();
   state = createInitialState(1);
   undoStack = [];
   clearSelection();
@@ -747,7 +820,12 @@ function connectToRoom(roomCode: string): void {
     (msg: ServerMessage) => handleServerMessage(msg),
     (status) => {
       onlineConnStatus = status;
-      render();
+      if (activeAnimation !== null) {
+        renderOnlinePanel();
+        renderStatusPanel();
+      } else {
+        render();
+      }
     },
   );
   roomClient.connect(token, playerName);
@@ -765,6 +843,7 @@ function handleServerMessage(msg: ServerMessage): void {
   const prev = state;
 
   if (msg.type === "welcome") {
+    abortAnimation();
     onlineRoomCode = msg.roomCode;
     onlineSeat = msg.seat;
     onlinePlayers = msg.players;
@@ -779,14 +858,44 @@ function handleServerMessage(msg: ServerMessage): void {
   if (msg.type === "state") {
     onlinePlayers = msg.players;
     onlineRematch = msg.rematch;
+
+    // Rematch reset
+    if (msg.state.history.length === 0 && prev.history.length > 0) {
+      abortAnimation();
+      state = msg.state;
+      clearSelection();
+      lastGameOverTurnKey = "";
+      if (gameoverDialog.open) gameoverDialog.close();
+      render();
+      return;
+    }
+
+    const advanced =
+      msg.state.history.length > prev.history.length ||
+      (prev.pendingAbsorption !== null &&
+        msg.state.history.length === prev.history.length &&
+        hasBoardChanged(prev.board, msg.state.board));
+
+    if (advanced) {
+      abortAnimation();
+      commitStateTransition(prev, msg.state);
+      return;
+    }
+
+    // Presence or rematch vote update only; avoid interrupting active animation.
     state = msg.state;
-    clearSelection();
-    playFeedbackForStateChange(prev, state);
-    render();
+    if (activeAnimation !== null) {
+      renderOnlinePanel();
+      renderPlayerStrips();
+      renderStatusPanel();
+    } else {
+      render();
+    }
   }
 }
 
 function leaveOnlineRoom(): void {
+  abortAnimation();
   if (roomClient) {
     roomClient.disconnect();
     roomClient = null;
@@ -811,6 +920,7 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
     const nextMode = btn.dataset.mode as AppMode;
     if (nextMode === mode) return;
     cancelAiTimer();
+    abortAnimation();
     if (mode === "online" && roomClient) {
       roomClient.disconnect();
       roomClient = null;
@@ -840,6 +950,19 @@ btnNewGame.addEventListener("click", () => {
   startFreshLocalGame();
 });
 
+btnAnimate.addEventListener("click", () => {
+  animationsEnabled = !animationsEnabled;
+  try {
+    localStorage.setItem(ANIMATE_STORAGE_KEY, animationsEnabled ? "1" : "0");
+  } catch {
+    // Ignore storage errors.
+  }
+  syncAnimateButton();
+  if (!animationsEnabled) {
+    flushAnimation();
+  }
+});
+
 btnSound.addEventListener("click", () => {
   const next = !sound.isEnabled();
   sound.setEnabled(next);
@@ -850,6 +973,7 @@ btnSound.addEventListener("click", () => {
 btnUndo.addEventListener("click", () => {
   if (mode === "online" || undoStack.length === 0) return;
   cancelAiTimer();
+  abortAnimation();
   state = undoStack.pop()!;
   clearSelection();
   lastGameOverTurnKey = "";
@@ -857,6 +981,7 @@ btnUndo.addEventListener("click", () => {
 });
 
 btnFlip.addEventListener("click", () => {
+  flushAnimation();
   flipped = !flipped;
   render();
 });

@@ -26,6 +26,8 @@ Tactical cylindrical hex dice strategy game running on Cloudflare Workers with S
 │   └── client/             # Browser SPA (bundled with esbuild -> public/app.js)
 │       ├── main.ts         # App state controller, modes, HUD, dialogs & move flow
 │       ├── board-svg.ts    # Interactive SVG 9x9 hex board, tactile dice & trajectory preview
+│       ├── animation-plan.ts # Pure transition planner for slides, bumps, splits & pip shifts
+│       ├── animator.ts     # 60fps SVG move, portal, ricochet, capture & pip-shift player
 │       ├── online.ts       # WebSocket client and room API helpers
 │       └── sound.ts        # Optional Web Audio tactile sound synthesizer
 ├── public/                 # Static frontend assets served by ASSETS binding
@@ -36,6 +38,7 @@ Tactical cylindrical hex dice strategy game running on Cloudflare Workers with S
 │   ├── board.test.ts       # Hex geometry, wraparound, ricochet & split exit tests
 │   ├── rules.test.ts       # Full rules coverage + 150-ply invariant fuzz test
 │   ├── ai.test.ts          # AI legality, tactical captures, absorption & latency tests
+│   ├── animator.test.ts    # Animation plan timing, wraparound, split & pip-shift tests
 │   └── room.test.ts        # Online room state machine & seat/rematch invariant tests
 ├── wrangler.jsonc          # Worker config, GameRoom DO binding, migration & observability
 ├── package.json            # npm scripts & devDependencies

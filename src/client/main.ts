@@ -20,9 +20,17 @@ import type {
 } from "../engine/types";
 import { buildAnimationPlan, hasBoardChanged } from "./animation-plan";
 import { playBoardAnimation, type ActiveAnimationHandle } from "./animator";
+import {
+  clearAutoSaveCookie,
+  loadAutoSaveCookie,
+  saveAutoSaveCookie,
+  type UndoEntry,
+} from "./autosave";
 import { renderHexBoard } from "./board-svg";
 import {
   OnlineRoomClient,
+  checkOnlineRoomExists,
+  clearSavedRoomToken,
   createOnlineRoom,
   getSavedRoomToken,
 } from "./online";
@@ -37,7 +45,9 @@ const sound = new SoundEffects();
 let mode: AppMode = "ai";
 let difficulty: Difficulty = "medium";
 let state: GameState = createInitialState(1);
-let undoStack: GameState[] = [];
+let undoStack: UndoEntry[] = [];
+let actionLog: GameAction[] = [];
+let baseSnapshotMode = false;
 let selectedCoord: Coord | null = null;
 let legalMoves: MovePreview[] = [];
 let legalExchanges: ExchangeAction[] = [];
@@ -382,6 +392,28 @@ function schedulePipShiftPrompt(
   }, 0);
 }
 
+function persistAutoSave(): void {
+  if (mode === "ai" || mode === "local") {
+    saveAutoSaveCookie({
+      mode,
+      difficulty,
+      flipped,
+      state,
+      actionLog,
+      forceSnapshot: baseSnapshotMode,
+    });
+  } else if (mode === "online" && onlineRoomCode) {
+    saveAutoSaveCookie({
+      mode: "online",
+      roomCode: onlineRoomCode,
+      difficulty,
+      flipped,
+    });
+  } else {
+    clearAutoSaveCookie();
+  }
+}
+
 function commitStateTransition(
   prev: GameState,
   next: GameState,
@@ -390,6 +422,9 @@ function commitStateTransition(
   closePipShiftDialog();
   abortAnimation();
   state = next;
+  if (mode !== "online") {
+    persistAutoSave();
+  }
   clearSelection();
   playFeedbackForStateChange(prev, next);
 
@@ -425,7 +460,11 @@ function executeAction(action: GameAction): void {
   const prev = state;
   try {
     const next = applyAction(state, action);
-    undoStack.push(prev);
+    const prevActionCount = actionLog.length;
+    undoStack.push({ state: prev, actionCount: prevActionCount });
+    if (!baseSnapshotMode) {
+      actionLog.push(action);
+    }
     commitStateTransition(prev, next, maybeScheduleAiTurn);
   } catch (err) {
     statusText.textContent =
@@ -451,6 +490,9 @@ function maybeScheduleAiTurn(): void {
     const prev = state;
     const aiAction = chooseAiAction(state, difficulty);
     const next = applyAction(state, aiAction);
+    if (!baseSnapshotMode) {
+      actionLog.push(aiAction);
+    }
     commitStateTransition(prev, next, () => {
       // If AI still needs to pick another tied absorption die, chain it.
       if (state.winner === null && activeActor() === 2) {
@@ -872,7 +914,8 @@ function renderOnlinePanel(): void {
   }
 
   if (onlineConnStatus === "connecting") {
-    onlineStatusNote.textContent = "Connecting to room...";
+    onlineStatusNote.textContent =
+      onlineSeat !== 0 ? "Reconnecting to room..." : "Connecting to room...";
   } else if (onlineConnStatus === "closed") {
     onlineStatusNote.textContent = "Disconnected. Refresh or rejoin to reconnect.";
   } else if (onlineSeat === 0) {
@@ -957,9 +1000,12 @@ function startFreshLocalGame(): void {
   abortAnimation();
   state = createInitialState(1);
   undoStack = [];
+  actionLog = [];
+  baseSnapshotMode = false;
   clearSelection();
   lastGameOverTurnKey = "";
   if (gameoverDialog.open) gameoverDialog.close();
+  persistAutoSave();
   render();
 }
 
@@ -987,6 +1033,7 @@ function connectToRoom(roomCode: string): void {
   }
 
   onlineRoomCode = cleanCode;
+  persistAutoSave();
   const nextUrl = new URL(location.href);
   nextUrl.searchParams.set("room", cleanCode);
   history.replaceState(null, "", nextUrl.toString());
@@ -1076,9 +1123,13 @@ function handleServerMessage(msg: ServerMessage): void {
 function leaveOnlineRoom(): void {
   closePipShiftDialog();
   abortAnimation();
+  const prevCode = onlineRoomCode;
   if (roomClient) {
     roomClient.disconnect();
     roomClient = null;
+  }
+  if (prevCode) {
+    clearSavedRoomToken(prevCode);
   }
   onlineRoomCode = null;
   onlineSeat = 0;
@@ -1123,6 +1174,7 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
 for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-difficulty]")) {
   btn.addEventListener("click", () => {
     difficulty = btn.dataset.difficulty as Difficulty;
+    persistAutoSave();
     render();
   });
 }
@@ -1156,15 +1208,21 @@ btnUndo.addEventListener("click", () => {
   cancelAiTimer();
   closePipShiftDialog();
   abortAnimation();
-  state = undoStack.pop()!;
+  const entry = undoStack.pop()!;
+  state = entry.state;
+  if (!baseSnapshotMode) {
+    actionLog.length = entry.actionCount;
+  }
   clearSelection();
   lastGameOverTurnKey = "";
+  persistAutoSave();
   render();
 });
 
 btnFlip.addEventListener("click", () => {
   flushAnimation();
   flipped = !flipped;
+  persistAutoSave();
   render();
 });
 
@@ -1223,13 +1281,61 @@ btnLeaveRoom.addEventListener("click", () => {
   leaveOnlineRoom();
 });
 
+window.addEventListener("pagehide", () => {
+  persistAutoSave();
+});
+
 // Boot
-initBrandAndFallbacks();
-const urlRoom = new URL(location.href).searchParams.get("room");
-if (urlRoom && /^[A-Za-z0-9]{4,10}$/.test(urlRoom)) {
-  mode = "online";
-  render();
-  connectToRoom(urlRoom);
-} else {
+async function boot(): Promise<void> {
+  initBrandAndFallbacks();
+  const saved = loadAutoSaveCookie();
+  const urlRoom = new URL(location.href).searchParams.get("room");
+
+  if (urlRoom && /^[A-Za-z0-9]{4,10}$/.test(urlRoom)) {
+    if (saved) {
+      difficulty = saved.difficulty;
+    }
+    mode = "online";
+    render();
+    connectToRoom(urlRoom);
+    return;
+  }
+
+  if (saved?.kind === "online") {
+    difficulty = saved.difficulty;
+    flipped = saved.flipped;
+    const status = await checkOnlineRoomExists(saved.roomCode);
+    if (status === "missing") {
+      clearSavedRoomToken(saved.roomCode);
+      clearAutoSaveCookie();
+      render();
+      return;
+    }
+    mode = "online";
+    render();
+    connectToRoom(saved.roomCode);
+    return;
+  }
+
+  if (saved?.kind === "local") {
+    mode = saved.mode;
+    difficulty = saved.difficulty;
+    flipped = saved.flipped;
+    state = saved.state;
+    undoStack = saved.undoStack;
+    actionLog = saved.actionLog;
+    baseSnapshotMode = saved.fromSnapshot;
+    if (state.winner !== null) {
+      lastGameOverTurnKey = `${mode}:${onlineRoomCode ?? "local"}:${state.turnNumber}:${state.winner}`;
+    }
+    render();
+    if (mode === "ai" && state.winner === null && activeActor() === 2) {
+      maybeScheduleAiTurn();
+    }
+    return;
+  }
+
   render();
 }
+
+void boot();

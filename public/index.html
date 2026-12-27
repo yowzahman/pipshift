@@ -145,6 +145,7 @@
               <span class="metric" id="count-top">9 / 10 dice</span>
               <span class="metric" id="reserve-top">1 spare</span>
               <span class="metric metric-strong" id="sum-top">25 pips</span>
+              <span class="clock-badge" id="clock-top" hidden aria-label="Top player clock">05:00</span>
             </div>
           </div>
 
@@ -169,6 +170,7 @@
               <span class="metric" id="count-bottom">9 / 10 dice</span>
               <span class="metric" id="reserve-bottom">1 spare</span>
               <span class="metric metric-strong" id="sum-bottom">25 pips</span>
+              <span class="clock-badge" id="clock-bottom" hidden aria-label="Bottom player clock">05:00</span>
             </div>
           </div>
         </section>
@@ -205,6 +207,34 @@
                 switch
               />
             </label>
+            <div class="clock-control-row" id="clock-control-row">
+              <label class="toggle-label" for="clock-select">Chess clock</label>
+              <div class="clock-control-inputs">
+                <select
+                  id="clock-select"
+                  name="clock-preset"
+                  class="clock-select"
+                >
+                  <option value="off" selected>Off</option>
+                  <option value="3+0">3 min</option>
+                  <option value="3+2">3 + 2</option>
+                  <option value="5+0">5 min</option>
+                  <option value="5+3">5 + 3</option>
+                  <option value="10+0">10 min</option>
+                  <option value="10+5">10 + 5</option>
+                  <option value="15+10">15 + 10</option>
+                </select>
+                <button
+                  type="button"
+                  class="clock-pause-btn"
+                  id="btn-clock-pause"
+                  hidden
+                  aria-pressed="false"
+                >
+                  Pause
+                </button>
+              </div>
+            </div>
             <div class="board-size-control" id="board-size-control">
               <div class="board-size-header">
                 <label class="board-size-label" for="board-size-slider"
@@ -252,6 +282,25 @@
                   maxlength="24"
                   placeholder="Player"
                 />
+              </div>
+              <div class="field-row">
+                <label class="field-label" for="online-clock-select"
+                  >Room chess clock</label
+                >
+                <select
+                  id="online-clock-select"
+                  name="online-clock"
+                  class="clock-select full-width"
+                >
+                  <option value="off" selected>Off</option>
+                  <option value="3+0">3 min</option>
+                  <option value="3+2">3 + 2</option>
+                  <option value="5+0">5 min</option>
+                  <option value="5+3">5 + 3</option>
+                  <option value="10+0">10 min</option>
+                  <option value="10+5">10 + 5</option>
+                  <option value="15+10">15 + 10</option>
+                </select>
               </div>
               <button
                 type="button"
@@ -462,6 +511,13 @@
         </form>
       </div>
       <div class="dialog-body pipshift-body">
+        <div
+          class="pipshift-receivers"
+          id="pipshift-receivers"
+          hidden
+          role="group"
+          aria-label="Choose receiving die"
+        ></div>
         <div class="pipshift-pair" id="pipshift-pair"></div>
         <p class="pipshift-prompt" id="pipshift-prompt">
           Choose how many pips to move:

@@ -28,6 +28,7 @@ export const MAX_COOKIE_VALUE_LEN = 3500;
 export interface UndoEntry {
   state: GameState;
   actionCount: number;
+  clockRemaining?: { 1: number; 2: number };
 }
 
 export type LocalMode = "ai" | "local";
@@ -93,6 +94,7 @@ const REASON_TO_CODE: Record<WinReason, string> = {
   stalemate: "s",
   repetition: "r",
   resign: "g",
+  timeout: "t",
 };
 
 const CODE_TO_REASON: Record<string, WinReason> = {
@@ -100,6 +102,7 @@ const CODE_TO_REASON: Record<string, WinReason> = {
   s: "stalemate",
   r: "repetition",
   g: "resign",
+  t: "timeout",
 };
 
 const P2_DIGITS = "abcdef";
@@ -521,6 +524,7 @@ export function deserializeAutoSave(raw: string): RestoredAutoSave | null {
         history: [],
         lastMovePreview: null,
         lastHighlightCoords: [],
+        lastAbsorbed: [],
       },
       undoStack: [],
       actionLog: [],

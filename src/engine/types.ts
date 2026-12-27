@@ -89,7 +89,14 @@ export interface HistoryEntry {
   notes: string[];
 }
 
-export type WinReason = "attrition" | "stalemate" | "repetition" | "resign";
+export type WinReason = "attrition" | "stalemate" | "repetition" | "resign" | "timeout";
+
+export interface LastAbsorptionHighlight {
+  coord: Coord;
+  owner: Player;
+  fromValue: number;
+  toValue: number;
+}
 
 export interface GameState {
   board: (Die | null)[][];
@@ -102,6 +109,7 @@ export interface GameState {
   history: HistoryEntry[];
   lastMovePreview: MovePreview | null;
   lastHighlightCoords: Coord[];
+  lastAbsorbed?: LastAbsorptionHighlight[];
 }
 
 export type Difficulty = "easy" | "medium" | "hard";

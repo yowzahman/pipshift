@@ -1,3 +1,5 @@
+import { type ClockPresetId, isClockPresetId } from "../engine/clock";
+
 export { GameRoom } from "./room";
 
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -24,10 +26,14 @@ export default {
     try {
       if (pathname === "/api/rooms" && request.method === "POST") {
         let hostName: string | undefined;
+        let clockPreset: ClockPresetId = "off";
         try {
-          const body = (await request.json()) as { name?: string };
+          const body = (await request.json()) as { name?: string; clock?: string };
           if (typeof body?.name === "string") {
             hostName = body.name;
+          }
+          if (isClockPresetId(body?.clock)) {
+            clockPreset = body.clock;
           }
         } catch {
           // Optional JSON body.
@@ -35,7 +41,7 @@ export default {
 
         const roomCode = generateRoomCode(6);
         const stub = env.GAME_ROOM.getByName(roomCode);
-        const created = await stub.initRoom(roomCode, hostName);
+        const created = await stub.initRoom(roomCode, hostName, clockPreset);
         return Response.json(created, { status: 201 });
       }
 

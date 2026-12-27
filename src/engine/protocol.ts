@@ -1,3 +1,4 @@
+import type { ClockState } from "./clock";
 import type { GameAction, GameState, Player } from "./types";
 
 export type Seat = Player | 0; // 0 = spectator
@@ -31,6 +32,7 @@ export interface RoomSummaryResponse {
   winner?: GameState["winner"];
   turnNumber?: number;
   connectedCount?: number;
+  clock?: ClockState | null;
 }
 
 export type ClientMessage =
@@ -38,7 +40,8 @@ export type ClientMessage =
   | { type: "action"; action: GameAction }
   | { type: "resign" }
   | { type: "rematch" }
-  | { type: "rename"; name: string };
+  | { type: "rename"; name: string }
+  | { type: "claim_timeout" };
 
 export type ServerMessage =
   | {
@@ -49,12 +52,16 @@ export type ServerMessage =
       state: GameState;
       players: RoomPlayers;
       rematch: RematchVotes;
+      clock?: ClockState | null;
+      serverNow?: number;
     }
   | {
       type: "state";
       state: GameState;
       players: RoomPlayers;
       rematch: RematchVotes;
+      clock?: ClockState | null;
+      serverNow?: number;
     }
   | {
       type: "error";

@@ -92,6 +92,7 @@ describe("player labels and confirmation copy", () => {
       { type: "move", from: labelToCoord("A2"), dir: DIR_NE },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(quiet.title).toBe("Confirm slide");
     expect(quiet.summary).toBe("Slide 2 from A2 → C3");
     expect(quiet.detail).toContain("Exact slide to an empty hex");
 
@@ -100,6 +101,7 @@ describe("player labels and confirmation copy", () => {
       { type: "move", from: labelToCoord("A1"), dir: DIR_E },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(push.title).toBe("Confirm push");
     expect(push.detail).toContain("Pushes");
 
     const shift = describeActionForConfirm(
@@ -112,6 +114,7 @@ describe("player labels and confirmation copy", () => {
       },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(shift.title).toBe("Confirm pip shift");
     expect(shift.summary).toBe("Shift 2 pips: A6 → A7");
     expect(shift.detail).toBe("A6 becomes 2 (was 4); A7 becomes 5 (was 3).");
 
@@ -133,6 +136,7 @@ describe("player labels and confirmation copy", () => {
       { type: "move", from: labelToCoord("C2"), dir: DIR_E },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(cap.title).toBe("Confirm capture");
     expect(cap.summary).toBe("Slide 2 from C2 → C4");
     expect(cap.detail).toBe("Captures Tonya's 3 at C4.");
 
@@ -155,6 +159,7 @@ describe("player labels and confirmation copy", () => {
       { type: "move", from: labelToCoord("E2"), dir: DIR_E },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(split.title).toBe("Confirm core split");
     expect(split.detail).toContain("Splits in E5 into 2 at F5 and 1 at D5");
     expect(split.detail).toContain("Tonya's 3");
 
@@ -168,6 +173,7 @@ describe("player labels and confirmation copy", () => {
       { type: "absorb", coord: labelToCoord("I2") },
       { 1: "Bill", 2: "Tonya" },
     );
+    expect(absorb.title).toBe("Confirm pip boost");
     expect(absorb.summary).toBe("Add 2 captured pips to I2");
     expect(absorb.detail).toBe("I2 changes from 4 → 6.");
   });

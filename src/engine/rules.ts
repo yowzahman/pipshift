@@ -24,6 +24,7 @@ import type {
   ExchangeAction,
   GameAction,
   GameState,
+  LastAbsorptionHighlight,
   MovePreview,
   PathStep,
   PendingAbsorption,
@@ -120,6 +121,7 @@ export function createInitialState(startingPlayer: Player = 1): GameState {
     history: [],
     lastMovePreview: null,
     lastHighlightCoords: [],
+    lastAbsorbed: [],
   };
 }
 
@@ -330,6 +332,7 @@ export interface AbsorptionResolution {
   lostByAttrition: boolean;
   pending: PendingAbsorption;
   autoLog: string[];
+  absorbed: LastAbsorptionHighlight[];
 }
 
 export function resolveForcedAbsorptions(
@@ -337,21 +340,22 @@ export function resolveForcedAbsorptions(
   defender: Player,
 ): AbsorptionResolution {
   const autoLog: string[] = [];
+  const absorbed: LastAbsorptionHighlight[] = [];
 
   while (true) {
     const stats = getPlayerStats(board, defender);
     if (stats.onBoardCount < MIN_SURVIVING_DICE) {
-      return { lostByAttrition: true, pending: null, autoLog };
+      return { lostByAttrition: true, pending: null, autoLog, absorbed };
     }
 
     const deficit = TARGET_SUM - stats.totalPips;
     if (deficit <= 0) {
-      return { lostByAttrition: false, pending: null, autoLog };
+      return { lostByAttrition: false, pending: null, autoLog, absorbed };
     }
 
     const upgradable = stats.dice.filter((d) => d.value < 6);
     if (upgradable.length === 0) {
-      return { lostByAttrition: true, pending: null, autoLog };
+      return { lostByAttrition: true, pending: null, autoLog, absorbed };
     }
 
     const minVal = Math.min(...upgradable.map((d) => d.value));
@@ -364,6 +368,12 @@ export function resolveForcedAbsorptions(
       const cell = board[target.coord.r][target.coord.c]!;
       const oldVal = cell.value;
       cell.value += add;
+      absorbed.push({
+        coord: target.coord,
+        owner: defender,
+        fromValue: oldVal,
+        toValue: cell.value,
+      });
       autoLog.push(
         `${PLAYER_NAMES[defender]} ${coordToLabel(target.coord)} ${oldVal}→${cell.value}`,
       );
@@ -375,6 +385,12 @@ export function resolveForcedAbsorptions(
         const cell = board[target.coord.r][target.coord.c]!;
         const oldVal = cell.value;
         cell.value = 6;
+        absorbed.push({
+          coord: target.coord,
+          owner: defender,
+          fromValue: oldVal,
+          toValue: 6,
+        });
         autoLog.push(
           `${PLAYER_NAMES[defender]} ${coordToLabel(target.coord)} ${oldVal}→6`,
         );
@@ -391,6 +407,7 @@ export function resolveForcedAbsorptions(
         eligibleCoords: tied.map((d) => d.coord),
       },
       autoLog,
+      absorbed,
     };
   }
 }
@@ -518,6 +535,28 @@ export function hasAnyLegalTurnAction(
   return false;
 }
 
+function mergeAbsorbedHighlights(
+  base: readonly LastAbsorptionHighlight[],
+  additions: readonly LastAbsorptionHighlight[],
+): LastAbsorptionHighlight[] {
+  const out: LastAbsorptionHighlight[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const item of [...base, ...additions]) {
+    const k = coordKey(item.coord);
+    const existingIdx = indexByKey.get(k);
+    if (existingIdx !== undefined) {
+      out[existingIdx] = {
+        ...out[existingIdx],
+        toValue: item.toValue,
+      };
+    } else {
+      indexByKey.set(k, out.length);
+      out.push({ ...item });
+    }
+  }
+  return out;
+}
+
 function finalizeTurn(
   prevState: GameState,
   nextBoard: (Die | null)[][],
@@ -528,11 +567,32 @@ function finalizeTurn(
   action: GameAction,
   notes: string[],
   appendHistory: boolean,
+  manualAbsorbed: LastAbsorptionHighlight[] = [],
 ): GameState {
   const active = prevState.currentPlayer;
   const defender = opponentOf(active);
   const absRes = resolveForcedAbsorptions(nextBoard, defender);
   const mergedNotes = [...notes, ...absRes.autoLog];
+
+  const nextLastAbsorbed = appendHistory
+    ? mergeAbsorbedHighlights(manualAbsorbed, absRes.absorbed)
+    : mergeAbsorbedHighlights(prevState.lastAbsorbed ?? [], [
+        ...manualAbsorbed,
+        ...absRes.absorbed,
+      ]);
+
+  const seenHighlights = new Set<string>();
+  const mergedHighlightCoords: Coord[] = [];
+  for (const c of [
+    ...highlightCoords,
+    ...nextLastAbsorbed.map((item) => item.coord),
+  ]) {
+    const k = coordKey(c);
+    if (!seenHighlights.has(k)) {
+      seenHighlights.add(k);
+      mergedHighlightCoords.push(c);
+    }
+  }
 
   const nextHistory = appendHistory
     ? [
@@ -563,7 +623,8 @@ function finalizeTurn(
       positionCounts: { ...prevState.positionCounts },
       history: nextHistory,
       lastMovePreview: preview,
-      lastHighlightCoords: highlightCoords,
+      lastHighlightCoords: mergedHighlightCoords,
+      lastAbsorbed: nextLastAbsorbed,
     };
   }
 
@@ -578,7 +639,8 @@ function finalizeTurn(
       positionCounts: { ...prevState.positionCounts },
       history: nextHistory,
       lastMovePreview: preview,
-      lastHighlightCoords: highlightCoords,
+      lastHighlightCoords: mergedHighlightCoords,
+      lastAbsorbed: nextLastAbsorbed,
     };
   }
 
@@ -608,7 +670,8 @@ function finalizeTurn(
     positionCounts: nextCounts,
     history: nextHistory,
     lastMovePreview: preview,
-    lastHighlightCoords: highlightCoords,
+    lastHighlightCoords: mergedHighlightCoords,
+    lastAbsorbed: nextLastAbsorbed,
   };
 }
 
@@ -801,6 +864,14 @@ function applyAbsorbAction(state: GameState, action: AbsorbAction): GameState {
     action,
     [note],
     false,
+    [
+      {
+        coord: action.coord,
+        owner: pending.player,
+        fromValue: oldVal,
+        toValue: target.value,
+      },
+    ],
   );
 }
 
@@ -819,6 +890,28 @@ export function resignGame(state: GameState, player: Player): GameState {
         player,
         notation: "Resigned",
         summary: `${PLAYER_NAMES[player]} resigned`,
+        action: { type: "absorb", coord: CHAMBER },
+        notes: [],
+      },
+    ],
+  };
+}
+
+export function timeoutGame(state: GameState, timedOutPlayer: Player): GameState {
+  if (state.winner !== null) return state;
+  const winner = opponentOf(timedOutPlayer);
+  return {
+    ...state,
+    pendingAbsorption: null,
+    winner,
+    winReason: "timeout",
+    history: [
+      ...state.history,
+      {
+        turnNumber: state.turnNumber,
+        player: timedOutPlayer,
+        notation: "Time expired",
+        summary: `${PLAYER_NAMES[timedOutPlayer]} ran out of time`,
         action: { type: "absorb", coord: CHAMBER },
         notes: [],
       },

@@ -60,7 +60,7 @@ export function describeActionForConfirm(
   action: GameAction,
   playerNames: Record<Player, string>,
   previewHint?: MovePreview | null,
-): { summary: string; detail: string } {
+): { title: string; summary: string; detail: string } {
   if (action.type === "move") {
     const die = state.board[action.from.r]?.[action.from.c];
     const preview =
@@ -77,8 +77,10 @@ export function describeActionForConfirm(
         )
         .join(", ");
 
+    let title = "Confirm slide";
     let detail: string;
     if (preview?.chamberSplit) {
+      title = "Confirm core split";
       const { didSplit, leftCoord, leftValue, rightCoord, rightValue } =
         preview.chamberSplit;
       if (didSplit && rightCoord && rightValue) {
@@ -91,6 +93,7 @@ export function describeActionForConfirm(
       }
       detail += ".";
     } else if (preview && preview.captures.length > 0) {
+      title = "Confirm capture";
       const capList = formatCaptures(preview);
       if (preview.bumps.length > 0) {
         detail = `Pushes ${preview.bumps.length} ${preview.bumps.length === 1 ? "die" : "dice"} and captures ${capList}.`;
@@ -98,6 +101,7 @@ export function describeActionForConfirm(
         detail = `Captures ${capList}.`;
       }
     } else if (preview && preview.bumps.length > 0) {
+      title = "Confirm push";
       detail = `Pushes ${preview.bumps.length} friendly ${preview.bumps.length === 1 ? "die" : "dice"} along the path.`;
     } else {
       detail = "Exact slide to an empty hex";
@@ -105,7 +109,7 @@ export function describeActionForConfirm(
       if (preview?.path.some((s) => s.ricocheted)) detail += " (rail bounce)";
       detail += ".";
     }
-    return { summary, detail };
+    return { title, summary, detail };
   }
 
   if (action.type === "exchange") {
@@ -118,7 +122,7 @@ export function describeActionForConfirm(
       fromDie && toDie
         ? `${fromLbl} becomes ${fromDie.value - action.amount} (was ${fromDie.value}); ${toLbl} becomes ${toDie.value + action.amount} (was ${toDie.value}).`
         : "Transfers pips between adjacent friendly dice.";
-    return { summary, detail };
+    return { title: "Confirm pip shift", summary, detail };
   }
 
   const pending = state.pendingAbsorption;
@@ -127,6 +131,7 @@ export function describeActionForConfirm(
     target && pending ? Math.min(6 - target.value, pending.remaining) : 0;
   const targetLbl = coordToLabel(action.coord);
   return {
+    title: "Confirm pip boost",
     summary: `Add ${add} captured pip${add === 1 ? "" : "s"} to ${targetLbl}`,
     detail: target
       ? `${targetLbl} changes from ${target.value} → ${target.value + add}.`

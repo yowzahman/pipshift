@@ -1,10 +1,20 @@
 import { PLAYER_NAMES } from "../engine/brand";
+import {
+  advanceClockOnAction,
+  type ClockPresetId,
+  type ClockState,
+  createClockState,
+  detectClockFlag,
+  getEffectiveClockMs,
+  pauseClockState,
+} from "../engine/clock";
 import type { RematchVotes, RoomPlayers, Seat } from "../engine/protocol";
 import {
   applyAction,
   createInitialState,
   opponentOf,
   resignGame,
+  timeoutGame,
 } from "../engine/rules";
 import type { GameAction, GameState, Player } from "../engine/types";
 
@@ -18,6 +28,7 @@ export interface RoomRecord {
   rematchP1: boolean;
   rematchP2: boolean;
   firstPlayer: Player;
+  clock: ClockState | null;
   updatedAt: number;
 }
 
@@ -26,6 +37,7 @@ export function createRoomRecord(
   seat1Token: string,
   nowMs: number = Date.now(),
   seat1Name: string = PLAYER_NAMES[1],
+  clockPreset: ClockPresetId = "off",
 ): RoomRecord {
   return {
     roomCode,
@@ -37,6 +49,7 @@ export function createRoomRecord(
     rematchP1: false,
     rematchP2: false,
     firstPlayer: 1,
+    clock: createClockState(clockPreset, null, nowMs),
     updatedAt: nowMs,
   };
 }
@@ -44,6 +57,36 @@ export function createRoomRecord(
 export function sanitizeName(raw: string | undefined | null, fallback: string): string {
   const cleaned = (raw ?? "").trim().replace(/\s+/g, " ").slice(0, 24);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+export function applyRoomTimeoutCheck(
+  record: RoomRecord,
+  nowMs: number = Date.now(),
+): { record: RoomRecord; changed: boolean } {
+  if (record.state.winner !== null || !record.clock) {
+    return { record, changed: false };
+  }
+  const flagged = detectClockFlag(record.clock, nowMs);
+  if (!flagged) {
+    return { record, changed: false };
+  }
+  const eff = getEffectiveClockMs(record.clock, nowMs);
+  return {
+    changed: true,
+    record: {
+      ...record,
+      state: timeoutGame(record.state, flagged),
+      clock: {
+        ...record.clock,
+        remainingMs: { ...eff, [flagged]: 0 },
+        activePlayer: null,
+        lastTickAt: null,
+      },
+      rematchP1: false,
+      rematchP2: false,
+      updatedAt: nowMs,
+    },
+  };
 }
 
 export function resolveSeatJoin(
@@ -84,11 +127,20 @@ export function resolveSeatJoin(
   if (!record.seat2Token) {
     const token = newTokenFactory();
     const nextName = sanitizeName(providedName, PLAYER_NAMES[2]);
+    const startedClock: ClockState | null =
+      record.clock && record.state.winner === null
+        ? {
+            ...record.clock,
+            activePlayer: expectedActor(record.state),
+            lastTickAt: nowMs,
+          }
+        : record.clock;
     return {
       record: {
         ...record,
         seat2Token: token,
         seat2Name: nextName,
+        clock: startedClock,
         updatedAt: nowMs,
       },
       seat: 2,
@@ -117,6 +169,10 @@ export function applyRoomAction(
   action: GameAction,
   nowMs: number = Date.now(),
 ): { ok: true; record: RoomRecord } | { ok: false; error: string } {
+  const timeoutRes = applyRoomTimeoutCheck(record, nowMs);
+  if (timeoutRes.changed) {
+    return { ok: true, record: timeoutRes.record };
+  }
   if (seat !== 1 && seat !== 2) {
     return { ok: false, error: "Spectators cannot make moves." };
   }
@@ -133,11 +189,40 @@ export function applyRoomAction(
 
   try {
     const nextState = applyAction(record.state, action);
+    let nextClock = record.clock;
+    if (record.clock) {
+      const actorAfter =
+        nextState.winner === null ? expectedActor(nextState) : null;
+      const turnCompleted =
+        nextState.winner === null && nextState.pendingAbsorption === null;
+      const clockRes = advanceClockOnAction(
+        record.clock,
+        expected,
+        actorAfter,
+        turnCompleted,
+        nowMs,
+      );
+      if (clockRes.timedOut) {
+        return {
+          ok: true,
+          record: {
+            ...record,
+            state: timeoutGame(record.state, clockRes.timedOut),
+            clock: clockRes.clock,
+            rematchP1: false,
+            rematchP2: false,
+            updatedAt: nowMs,
+          },
+        };
+      }
+      nextClock = clockRes.clock;
+    }
     return {
       ok: true,
       record: {
         ...record,
         state: nextState,
+        clock: nextClock,
         updatedAt: nowMs,
       },
     };
@@ -160,11 +245,15 @@ export function applyRoomResign(
   if (record.state.winner !== null) {
     return { ok: false, error: "This game has already ended." };
   }
+  const stoppedClock = record.clock
+    ? { ...pauseClockState(record.clock, nowMs), activePlayer: null }
+    : null;
   return {
     ok: true,
     record: {
       ...record,
       state: resignGame(record.state, seat),
+      clock: stoppedClock,
       rematchP1: false,
       rematchP2: false,
       updatedAt: nowMs,
@@ -195,6 +284,9 @@ export function applyRoomRematch(
       record: {
         ...record,
         state: createInitialState(nextStarter),
+        clock: record.clock
+          ? createClockState(record.clock.presetId, nextStarter, nowMs)
+          : null,
         rematchP1: false,
         rematchP2: false,
         firstPlayer: nextStarter,

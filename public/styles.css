@@ -386,6 +386,52 @@
     color: var(--ink);
   }
 
+  .clock-badge {
+    font-family: var(--font-display);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    padding: 2px 9px;
+    border-radius: 8px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .player-strip[data-player="1"] .clock-badge.is-running {
+    border-color: var(--p1);
+    background: #ffffff;
+    color: var(--p1-dark);
+  }
+
+  .player-strip[data-player="2"] .clock-badge.is-running {
+    border-color: var(--p2);
+    background: #ffffff;
+    color: var(--p2-dark);
+  }
+
+  .clock-badge.is-low {
+    border-color: #d97706;
+    background: #fef3c7;
+    color: #92400e;
+  }
+
+  .clock-badge.is-critical {
+    border-color: #e11d48;
+    background: #ffe4e6;
+    color: #9f1239;
+  }
+
+  .clock-badge.is-paused {
+    border-style: dashed;
+    border-color: var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+  }
+
   .board-plate {
     background: var(--bg-surface);
     border: 1px solid var(--border-soft);
@@ -451,6 +497,26 @@
   .hex-poly {
     transition: fill 140ms var(--ease-out), stroke 140ms var(--ease-out),
       stroke-width 140ms var(--ease-out);
+  }
+
+  @keyframes chamberPulse {
+    0%,
+    100% {
+      opacity: 0.96;
+      stroke-width: 2.8px;
+    }
+    50% {
+      opacity: 0.42;
+      stroke-width: 4.2px;
+    }
+  }
+
+  .hex-cell.is-chamber-target {
+    filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.72));
+  }
+
+  .chamber-target-ring {
+    animation: chamberPulse 1.35s ease-in-out infinite;
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -526,6 +592,101 @@
     accent-color: var(--p2);
     cursor: pointer;
     flex-shrink: 0;
+  }
+
+  .clock-control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .clock-control-inputs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .clock-select {
+    min-width: 96px;
+    padding: 5px 10px;
+    border: 1.5px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .clock-select:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+
+  .clock-select:focus-visible {
+    outline: 3px solid var(--p2);
+    outline-offset: 2px;
+  }
+
+  @supports (appearance: base-select) {
+    .clock-select,
+    .clock-select::picker(select) {
+      appearance: base-select;
+    }
+
+    .clock-select::picker(select) {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 4px;
+      box-shadow: var(--shadow-soft);
+    }
+
+    .clock-select option {
+      padding: 6px 10px;
+      border-radius: 7px;
+      color: var(--ink);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .clock-select option:hover {
+      background: var(--p2-tint);
+      color: var(--p2-dark);
+    }
+
+    .clock-select::picker-icon,
+    .clock-select option::checkmark {
+      color: var(--p2-dark);
+    }
+  }
+
+  .clock-pause-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    transition: background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  .clock-pause-btn:hover {
+    background: var(--p2-tint);
+    border-color: var(--p2);
+    color: var(--p2-dark);
+  }
+
+  .clock-pause-btn[aria-pressed="true"] {
+    background: #fef3c7;
+    border-color: #d97706;
+    color: #92400e;
   }
 
   .board-size-control {
@@ -1007,13 +1168,84 @@
     margin-top: 6px;
   }
 
+  /* Compact pip-shift launch CTA in sidebar */
+  .pipshift-launch-btn {
+    width: 100%;
+    min-height: 42px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 2px solid #c7d2fe;
+    background: #eef2ff;
+    color: #312e81;
+    font-family: var(--font-display);
+    font-size: var(--text-body);
+    font-weight: 700;
+    box-shadow: 0 2px 0 #c7d2fe;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out), color 140ms var(--ease-out),
+      box-shadow 140ms var(--ease-out), scale 120ms var(--ease-out);
+  }
+
+  .pipshift-launch-btn:hover {
+    background: var(--exchange);
+    border-color: var(--exchange);
+    color: #ffffff;
+    box-shadow: 0 2px 0 #3730a3;
+  }
+
+  .pipshift-launch-btn:active {
+    scale: 0.98;
+    box-shadow: 0 1px 0 #3730a3;
+  }
+
   /* Compact pip-shift pushbutton prompt dialog */
   .pipshift-dialog {
-    width: min(360px, calc(100vw - 28px));
+    width: min(390px, calc(100vw - 28px));
   }
 
   .pipshift-body {
     gap: 14px;
+  }
+
+  .pipshift-receivers {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .pipshift-receiver-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1.5px solid #c7d2fe;
+    background: #eef2ff;
+    color: #312e81;
+    font-size: var(--text-sm);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    transition: background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out), color 140ms var(--ease-out),
+      scale 120ms var(--ease-out);
+  }
+
+  .pipshift-receiver-btn:hover {
+    border-color: var(--exchange);
+    background: #e0e7ff;
+  }
+
+  .pipshift-receiver-btn[aria-pressed="true"] {
+    background: #4f46e5;
+    border-color: #4f46e5;
+    color: #ffffff;
+  }
+
+  .pipshift-receiver-btn:active {
+    scale: 0.97;
   }
 
   .pipshift-pair {
@@ -1239,8 +1471,15 @@
   .die-group,
   .exchange-btn,
   .pipshift-pick-btn,
+  .pipshift-launch-btn,
+  .pipshift-receiver-btn,
+  .clock-pause-btn,
   .board-size-reset {
     transition: none;
+  }
+
+  .chamber-target-ring {
+    animation: none;
   }
 }
 

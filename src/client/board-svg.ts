@@ -11,7 +11,14 @@ import {
   sameCoord,
 } from "../engine/board";
 import { PLAYER_NAMES } from "../engine/brand";
-import type { Coord, Die, GameState, MovePreview, Player } from "../engine/types";
+import type {
+  Coord,
+  Die,
+  GameState,
+  LastAbsorptionHighlight,
+  MovePreview,
+  Player,
+} from "../engine/types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -213,8 +220,72 @@ export function buildDieNode(
   return g;
 }
 
+export type BoardConfirmOverlay =
+  | { type: "exchange"; from: Coord; to: Coord }
+  | { type: "absorb"; coord: Coord; delta: number };
+
+function drawTrimmedSegment(
+  layer: SVGGElement,
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  segColor: string,
+  strokeWidth: number,
+  opacity: number,
+  dash: string,
+  arrowEnd: boolean,
+  startTrim = 0,
+  endTrim = 0,
+  ah = 10,
+  aw = 6,
+): void {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len <= startTrim + endTrim + 2) return;
+
+  const ux = dx / len;
+  const uy = dy / len;
+  const sx = p1.x + ux * startTrim;
+  const sy = p1.y + uy * startTrim;
+  const tipX = p2.x - ux * endTrim;
+  const tipY = p2.y - uy * endTrim;
+
+  // When drawing an arrowhead, stop the line cleanly inside the arrowhead base
+  // so rounded stroke caps never poke past the tip or onto a die face.
+  const lineEndX = arrowEnd ? tipX - ux * (ah * 0.72) : tipX;
+  const lineEndY = arrowEnd ? tipY - uy * (ah * 0.72) : tipY;
+
+  if ((lineEndX - sx) * ux + (lineEndY - sy) * uy > 0.5) {
+    const attrs: Record<string, string | number> = {
+      x1: sx.toFixed(2),
+      y1: sy.toFixed(2),
+      x2: lineEndX.toFixed(2),
+      y2: lineEndY.toFixed(2),
+      stroke: segColor,
+      "stroke-width": strokeWidth,
+      "stroke-linecap": arrowEnd ? "butt" : "round",
+      opacity,
+    };
+    if (dash) attrs["stroke-dasharray"] = dash;
+    layer.appendChild(el("line", attrs));
+  }
+
+  if (arrowEnd) {
+    const bx = tipX - ux * ah;
+    const by = tipY - uy * ah;
+    layer.appendChild(
+      el("polygon", {
+        points: `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(bx - uy * aw).toFixed(2)},${(by + ux * aw).toFixed(2)} ${(bx + uy * aw).toFixed(2)},${(by - ux * aw).toFixed(2)}`,
+        fill: segColor,
+        opacity,
+      }),
+    );
+  }
+}
+
 function drawPreviewOverlay(
   layer: SVGGElement,
+  state: GameState,
   preview: MovePreview,
   flipped: boolean,
   isLastMove: boolean,
@@ -229,58 +300,51 @@ function drawPreviewOverlay(
           : "#059669";
 
   const strokeWidth = isLastMove ? 3.2 : 4.2;
-  const opacity = isLastMove ? 0.55 : 0.92;
+  const opacity = isLastMove ? 0.62 : 0.92;
   const dash = isLastMove ? "6 5" : "";
+  const isOccupied = (coord: Coord): boolean =>
+    Boolean(state.board[coord.r]?.[coord.c]);
 
   const drawSegment = (
     p1: { x: number; y: number },
     p2: { x: number; y: number },
     segColor: string,
     arrowEnd: boolean,
+    startTrim = 0,
+    endTrim = 0,
   ) => {
-    const attrs: Record<string, string | number> = {
-      x1: p1.x.toFixed(2),
-      y1: p1.y.toFixed(2),
-      x2: p2.x.toFixed(2),
-      y2: p2.y.toFixed(2),
-      stroke: segColor,
-      "stroke-width": strokeWidth,
-      "stroke-linecap": "round",
+    drawTrimmedSegment(
+      layer,
+      p1,
+      p2,
+      segColor,
+      strokeWidth,
       opacity,
-    };
-    if (dash) attrs["stroke-dasharray"] = dash;
-    layer.appendChild(el("line", attrs));
-
-    if (arrowEnd) {
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 4) {
-        const ux = dx / len;
-        const uy = dy / len;
-        const ah = 10;
-        const aw = 6;
-        const tipX = p2.x - ux * 6;
-        const tipY = p2.y - uy * 6;
-        const bx = tipX - ux * ah;
-        const by = tipY - uy * ah;
-        layer.appendChild(
-          el("polygon", {
-            points: `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(bx - uy * aw).toFixed(2)},${(by + ux * aw).toFixed(2)} ${(bx + uy * aw).toFixed(2)},${(by - ux * aw).toFixed(2)}`,
-            fill: segColor,
-            opacity,
-          }),
-        );
-      }
-    }
+      dash,
+      arrowEnd,
+      startTrim,
+      endTrim,
+      10,
+      6,
+    );
   };
 
   let curCoord = preview.from;
   for (let i = 0; i < preview.path.length; i++) {
     const step = preview.path[i];
+    const isFirst = i === 0;
     const isFinal = i === preview.path.length - 1;
     const raw1 = rawHexCenter(curCoord.r, curCoord.c);
     const raw2 = rawHexCenter(step.coord.r, step.coord.c);
+    const startTrim = isFirst && isOccupied(curCoord) ? 21 : 0;
+    const endTrim =
+      isFinal
+        ? isLastMove || isOccupied(step.coord)
+          ? 22
+          : isChamber(step.coord)
+            ? 14
+            : 8
+        : 0;
 
     if (step.wrapped) {
       const goingRight =
@@ -294,7 +358,7 @@ function drawPreviewOverlay(
       const tEnter = transformPoint(enterX, midY, flipped);
       const t2 = transformPoint(raw2.x, raw2.y, flipped);
 
-      drawSegment(t1, tExit, color, false);
+      drawSegment(t1, tExit, color, false, startTrim, 0);
       layer.appendChild(
         el("circle", {
           cx: tExit.x.toFixed(2),
@@ -315,11 +379,11 @@ function drawPreviewOverlay(
           "stroke-width": 1.5,
         }),
       );
-      drawSegment(tEnter, t2, color, isFinal);
+      drawSegment(tEnter, t2, color, isFinal, 0, endTrim);
     } else {
       const t1 = transformPoint(raw1.x, raw1.y, flipped);
       const t2 = transformPoint(raw2.x, raw2.y, flipped);
-      drawSegment(t1, t2, color, isFinal);
+      drawSegment(t1, t2, color, isFinal, startTrim, endTrim);
     }
 
     if (step.ricocheted && !isLastMove) {
@@ -346,6 +410,8 @@ function drawPreviewOverlay(
     const raw1 = rawHexCenter(bump.from.r, bump.from.c);
     const raw2 = rawHexCenter(bump.to.r, bump.to.c);
     const bumpColor = bump.captured ? "#E11D74" : "#0284C7";
+    const startTrim = isOccupied(bump.from) ? 21 : 0;
+    const endTrim = isLastMove || isOccupied(bump.to) ? 22 : 8;
 
     if (bump.wrapped) {
       const goingRight = raw2.x < raw1.x;
@@ -357,12 +423,16 @@ function drawPreviewOverlay(
         transformPoint(exitX, midY, flipped),
         bumpColor,
         false,
+        startTrim,
+        0,
       );
       drawSegment(
         transformPoint(enterX, midY, flipped),
         transformPoint(raw2.x, raw2.y, flipped),
         bumpColor,
         true,
+        0,
+        endTrim,
       );
     } else {
       drawSegment(
@@ -370,6 +440,8 @@ function drawPreviewOverlay(
         transformPoint(raw2.x, raw2.y, flipped),
         bumpColor,
         true,
+        startTrim,
+        endTrim,
       );
     }
   }
@@ -379,7 +451,14 @@ function drawPreviewOverlay(
     const chCenter = hexCenter(CHAMBER, flipped);
     const drawSplitBadge = (target: Coord, val: number, label: string) => {
       const pt = hexCenter(target, flipped);
-      drawSegment(chCenter, pt, "#D97706", true);
+      drawSegment(
+        chCenter,
+        pt,
+        "#D97706",
+        true,
+        0,
+        isOccupied(target) ? 22 : 8,
+      );
 
       const pill = el("g", {
         transform: `translate(${pt.x.toFixed(2)}, ${(pt.y - 24).toFixed(2)})`,
@@ -422,53 +501,34 @@ function drawLastExchangeOverlay(
   from: Coord,
   to: Coord,
   flipped: boolean,
+  isPreview = false,
 ): void {
   const segColor = "#4F46E5";
-  const strokeWidth = 3.2;
-  const opacity = 0.62;
-  const dash = "5 4";
+  const strokeWidth = isPreview ? 4.2 : 3.2;
+  const opacity = isPreview ? 0.92 : 0.62;
+  const dash = isPreview ? "" : "5 4";
 
   const drawSeg = (
     p1: { x: number; y: number },
     p2: { x: number; y: number },
     arrowEnd: boolean,
+    startTrim = 0,
+    endTrim = 0,
   ) => {
-    layer.appendChild(
-      el("line", {
-        x1: p1.x.toFixed(2),
-        y1: p1.y.toFixed(2),
-        x2: p2.x.toFixed(2),
-        y2: p2.y.toFixed(2),
-        stroke: segColor,
-        "stroke-width": strokeWidth,
-        "stroke-linecap": "round",
-        "stroke-dasharray": dash,
-        opacity,
-      }),
+    drawTrimmedSegment(
+      layer,
+      p1,
+      p2,
+      segColor,
+      strokeWidth,
+      opacity,
+      dash,
+      arrowEnd,
+      startTrim,
+      endTrim,
+      9,
+      5.5,
     );
-
-    if (arrowEnd) {
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
-      const len = Math.hypot(dx, dy);
-      if (len > 4) {
-        const ux = dx / len;
-        const uy = dy / len;
-        const ah = 9;
-        const aw = 5.5;
-        const tipX = p2.x - ux * 16;
-        const tipY = p2.y - uy * 16;
-        const bx = tipX - ux * ah;
-        const by = tipY - uy * ah;
-        layer.appendChild(
-          el("polygon", {
-            points: `${tipX.toFixed(2)},${tipY.toFixed(2)} ${(bx - uy * aw).toFixed(2)},${(by + ux * aw).toFixed(2)} ${(bx + uy * aw).toFixed(2)},${(by - ux * aw).toFixed(2)}`,
-            fill: segColor,
-            opacity: 0.78,
-          }),
-        );
-      }
-    }
   };
 
   const neighbor = getNeighbors(from).find((n) => sameCoord(n.coord, to));
@@ -489,7 +549,7 @@ function drawLastExchangeOverlay(
     const tEnter = transformPoint(enterX, midY, flipped);
     const t2 = transformPoint(raw2.x, raw2.y, flipped);
 
-    drawSeg(t1, tExit, false);
+    drawSeg(t1, tExit, false, 21, 0);
     layer.appendChild(
       el("circle", {
         cx: tExit.x.toFixed(2),
@@ -510,44 +570,114 @@ function drawLastExchangeOverlay(
         "stroke-width": 1.4,
       }),
     );
-    drawSeg(tEnter, t2, true);
+    drawSeg(tEnter, t2, true, 0, 21);
   } else {
     drawSeg(
       transformPoint(raw1.x, raw1.y, flipped),
       transformPoint(raw2.x, raw2.y, flipped),
       true,
+      21,
+      21,
     );
   }
+}
+
+function drawAbsorbConfirmOverlay(
+  layer: SVGGElement,
+  coord: Coord,
+  delta: number,
+  flipped: boolean,
+): void {
+  const pt = hexCenter(coord, flipped);
+  layer.appendChild(
+    el("circle", {
+      cx: pt.x.toFixed(2),
+      cy: (pt.y + DIE_Y_OFFSET).toFixed(2),
+      r: 23.5,
+      fill: "none",
+      stroke: "#F59E0B",
+      "stroke-width": 3.8,
+      opacity: 0.96,
+    }),
+  );
+  const pill = el("g", {
+    transform: `translate(${(pt.x + 15.5).toFixed(1)}, ${(pt.y - 20.5).toFixed(1)})`,
+  });
+  pill.appendChild(
+    el("rect", {
+      x: -14,
+      y: -8.5,
+      width: 28,
+      height: 17,
+      rx: 8.5,
+      fill: "#B45309",
+      stroke: "#FEF3C7",
+      "stroke-width": 1.6,
+    }),
+  );
+  const txt = el("text", {
+    x: 0,
+    y: 3.5,
+    "text-anchor": "middle",
+    "font-family": "Plus Jakarta Sans, sans-serif",
+    "font-size": 10,
+    "font-weight": 800,
+    fill: "#FFFFFF",
+  });
+  txt.textContent = `+${delta}`;
+  pill.appendChild(txt);
+  layer.appendChild(pill);
 }
 
 export function shouldTriggerHoverPreview(pointerType: string): boolean {
   return pointerType === "mouse";
 }
 
-function renderPreviewLayer(
+function renderPreviewLayers(
+  lastMoveLayer: SVGGElement,
   previewLayer: SVGGElement,
   state: GameState,
   hoveredPreview: MovePreview | null,
   flipped: boolean,
   hideLastMoveOverlay: boolean,
+  confirmOverlay: BoardConfirmOverlay | null = null,
 ): void {
-  if (!hideLastMoveOverlay && !hoveredPreview) {
+  if (!hideLastMoveOverlay && !hoveredPreview && !confirmOverlay) {
     if (state.lastMovePreview) {
-      drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
+      drawPreviewOverlay(lastMoveLayer, state, state.lastMovePreview, flipped, true);
     } else {
       const lastEntry = state.history[state.history.length - 1];
       if (lastEntry?.action.type === "exchange") {
         drawLastExchangeOverlay(
-          previewLayer,
+          lastMoveLayer,
           lastEntry.action.from,
           lastEntry.action.to,
           flipped,
+          false,
         );
       }
     }
   }
   if (hoveredPreview) {
-    drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
+    drawPreviewOverlay(previewLayer, state, hoveredPreview, flipped, false);
+  }
+  if (confirmOverlay) {
+    if (confirmOverlay.type === "exchange") {
+      drawLastExchangeOverlay(
+        previewLayer,
+        confirmOverlay.from,
+        confirmOverlay.to,
+        flipped,
+        true,
+      );
+    } else {
+      drawAbsorbConfirmOverlay(
+        previewLayer,
+        confirmOverlay.coord,
+        confirmOverlay.delta,
+        flipped,
+      );
+    }
   }
 }
 
@@ -557,11 +687,22 @@ export function updateBoardHoverPreview(
   hoveredPreview: MovePreview | null,
   flipped: boolean,
   hideLastMoveOverlay = false,
+  confirmOverlay: BoardConfirmOverlay | null = null,
 ): void {
+  const lastMoveLayer = svg.querySelector("g.last-move-layer") as SVGGElement | null;
   const previewLayer = svg.querySelector("g.preview-layer") as SVGGElement | null;
   if (!previewLayer) return;
+  lastMoveLayer?.replaceChildren();
   previewLayer.replaceChildren();
-  renderPreviewLayer(previewLayer, state, hoveredPreview, flipped, hideLastMoveOverlay);
+  renderPreviewLayers(
+    lastMoveLayer ?? previewLayer,
+    previewLayer,
+    state,
+    hoveredPreview,
+    flipped,
+    hideLastMoveOverlay,
+    confirmOverlay,
+  );
 }
 
 export interface BoardRenderOptions {
@@ -570,6 +711,7 @@ export interface BoardRenderOptions {
   legalMoves: MovePreview[];
   exchangePartners: Coord[];
   hoveredPreview: MovePreview | null;
+  confirmOverlay?: BoardConfirmOverlay | null;
   flipped: boolean;
   interactivePlayer: Player | null;
   playerNames?: Record<Player, string>;
@@ -591,6 +733,7 @@ export function renderHexBoard(
     legalMoves,
     exchangePartners,
     hoveredPreview,
+    confirmOverlay = null,
     flipped,
     interactivePlayer,
     playerNames = PLAYER_NAMES,
@@ -661,6 +804,7 @@ export function renderHexBoard(
 
   const hexLayer = el("g", { class: "hex-layer" });
   const seamLayer = el("g", { class: "seam-layer", "pointer-events": "none" });
+  const lastMoveLayer = el("g", { class: "last-move-layer", "pointer-events": "none" });
   const diceLayer = el("g", { class: "dice-layer", "pointer-events": "none" });
   const previewLayer = el("g", { class: "preview-layer", "pointer-events": "none" });
   const labelLayer = el("g", { class: "label-layer", "pointer-events": "none" });
@@ -675,6 +819,10 @@ export function renderHexBoard(
     (state.pendingAbsorption?.eligibleCoords ?? []).map(coordKey),
   );
   const lastHighlightSet = new Set(state.lastHighlightCoords.map(coordKey));
+  const lastAbsorbedMap = new Map<string, LastAbsorptionHighlight>();
+  for (const abs of state.lastAbsorbed ?? []) {
+    lastAbsorbedMap.set(coordKey(abs.coord), abs);
+  }
 
   const renderCell = (coord: Coord, drawX: number, drawY: number, isMirror: boolean) => {
     const key = coordKey(coord);
@@ -682,12 +830,15 @@ export function renderHexBoard(
     const isCh = isChamber(coord);
     const isSel = selectedCoord !== null && sameCoord(coord, selectedCoord);
     const moveTarget = moveByDest.get(key) ?? null;
+    const isChamberTarget = isCh && moveTarget?.kind === "chamber";
     const isExPartner = exchangeSet.has(key);
     const isAbsorbTarget =
       state.pendingAbsorption !== null &&
       eligibleAbsorbSet.has(key) &&
       interactivePlayer === state.pendingAbsorption.player;
     const isLast = lastHighlightSet.has(key);
+    const absorbedInfo =
+      die && !hiddenDieCoords?.has(key) ? (lastAbsorbedMap.get(key) ?? null) : null;
 
     const canSelectDie =
       state.winner === null &&
@@ -707,6 +858,10 @@ export function renderHexBoard(
       fill = "#E0FAFF";
       stroke = "#0891B2";
       strokeWidth = 2.6;
+    } else if (absorbedInfo && !moveTarget && !isSel && !isAbsorbTarget) {
+      fill = "#FEF3C7";
+      stroke = "#D97706";
+      strokeWidth = 3;
     } else if (isLast && !moveTarget && !isSel) {
       fill = "#FFF7ED";
       stroke = "#F59E0B";
@@ -727,9 +882,9 @@ export function renderHexBoard(
 
     if (moveTarget) {
       if (moveTarget.kind === "chamber") {
-        fill = "#FEF3C7";
-        stroke = "#D97706";
-        strokeWidth = 3;
+        fill = "#FDE047";
+        stroke = "#B45309";
+        strokeWidth = 4.2;
       } else if (moveTarget.kind === "capture") {
         fill = "#FFE4EE";
         stroke = "#E11D74";
@@ -754,12 +909,16 @@ export function renderHexBoard(
     let aria = `${label}`;
     if (isCh) aria += ", Split Core";
     if (die) aria += `, ${playerNames[die.owner]} die ${die.value}`;
+    if (absorbedInfo) {
+      const delta = absorbedInfo.toValue - absorbedInfo.fromValue;
+      aria += `, boosted from ${absorbedInfo.fromValue} to ${absorbedInfo.toValue} (+${delta})`;
+    }
     if (isAbsorbTarget) aria += ", click to reassign captured pips";
     else if (moveTarget) aria += `, ${moveTarget.kind} target`;
 
     const isDraggable = Boolean(draggableGiverCoords?.has(key));
     const cellGroup = el("g", {
-      class: `hex-cell${clickable ? " is-clickable" : ""}${isDraggable ? " is-draggable" : ""}`,
+      class: `hex-cell${clickable ? " is-clickable" : ""}${isDraggable ? " is-draggable" : ""}${isChamberTarget ? " is-chamber-target" : ""}${absorbedInfo && !moveTarget && !isSel && !isAbsorbTarget ? " is-absorbed-highlight" : ""}`,
       "data-coord": label,
       "data-r": coord.r,
       "data-c": coord.c,
@@ -788,10 +947,29 @@ export function renderHexBoard(
 
     // Sunburst emblem inside Split Core
     if (isCh) {
+      if (isChamberTarget) {
+        cellGroup.appendChild(
+          el("polygon", {
+            class: "chamber-target-ring",
+            points: hexPoints(drawX, drawY, R - 5.2),
+            fill: "none",
+            stroke: "#F59E0B",
+            "stroke-width": 2.8,
+            "stroke-linejoin": "round",
+            "pointer-events": "none",
+          }),
+        );
+      }
       const starPts: string[] = [];
       for (let i = 0; i < 12; i++) {
         const ang = (Math.PI / 6) * i - Math.PI / 2;
-        const rad = i % 2 === 0 ? 15 : 7.5;
+        const rad = isChamberTarget
+          ? i % 2 === 0
+            ? 19.5
+            : 10
+          : i % 2 === 0
+            ? 15
+            : 7.5;
         starPts.push(
           `${(drawX + rad * Math.cos(ang)).toFixed(1)},${(drawY + rad * Math.sin(ang)).toFixed(1)}`,
         );
@@ -799,8 +977,8 @@ export function renderHexBoard(
       cellGroup.appendChild(
         el("polygon", {
           points: starPts.join(" "),
-          fill: "#00B8D4",
-          opacity: 0.34,
+          fill: isChamberTarget ? "#F59E0B" : "#00B8D4",
+          opacity: isChamberTarget ? 0.68 : 0.34,
           "pointer-events": "none",
         }),
       );
@@ -809,9 +987,9 @@ export function renderHexBoard(
         y: (drawY + 4).toFixed(1),
         "text-anchor": "middle",
         "font-family": "Space Grotesk, sans-serif",
-        "font-size": 10.5,
-        "font-weight": 700,
-        fill: "#0E7490",
+        "font-size": isChamberTarget ? 11 : 10.5,
+        "font-weight": isChamberTarget ? 800 : 700,
+        fill: isChamberTarget ? "#78350F" : "#0E7490",
         "pointer-events": "none",
       });
       chText.textContent = "SPLIT";
@@ -827,6 +1005,23 @@ export function renderHexBoard(
           r: 7,
           fill: "#059669",
           opacity: 0.88,
+          "pointer-events": "none",
+        }),
+      );
+    }
+
+    // Golden boost halo ring around dice that absorbed captured pips on the latest move
+    if (absorbedInfo && die && !isAbsorbTarget) {
+      cellGroup.appendChild(
+        el("circle", {
+          class: "absorbed-ring",
+          cx: drawX.toFixed(1),
+          cy: (drawY + DIE_Y_OFFSET).toFixed(1),
+          r: 22.5,
+          fill: "none",
+          stroke: "#F59E0B",
+          "stroke-width": 3,
+          opacity: 0.92,
           "pointer-events": "none",
         }),
       );
@@ -863,12 +1058,46 @@ export function renderHexBoard(
         "font-family": "Plus Jakarta Sans, sans-serif",
         "font-size": 9.2,
         "font-weight": 700,
-        fill: isCh ? "#0E7490" : "#475569",
-        opacity: die ? 0.92 : 0.78,
+        fill: isChamberTarget ? "#78350F" : isCh ? "#0E7490" : "#475569",
+        opacity: die ? 0.92 : isChamberTarget ? 0.96 : 0.78,
         "pointer-events": "none",
       });
       coordTxt.textContent = label;
       labelLayer.appendChild(coordTxt);
+
+      if (absorbedInfo) {
+        const delta = absorbedInfo.toValue - absorbedInfo.fromValue;
+        const badge = el("g", {
+          class: "absorbed-badge",
+          "data-absorbed-coord": label,
+          transform: `translate(${(drawX + 15.5).toFixed(1)}, ${(drawY - 20.5).toFixed(1)})`,
+          "pointer-events": "none",
+        });
+        badge.appendChild(
+          el("rect", {
+            x: -12,
+            y: -7.5,
+            width: 24,
+            height: 15,
+            rx: 7.5,
+            fill: "#B45309",
+            stroke: "#FEF3C7",
+            "stroke-width": 1.4,
+          }),
+        );
+        const badgeTxt = el("text", {
+          x: 0,
+          y: 3,
+          "text-anchor": "middle",
+          "font-family": "Plus Jakarta Sans, sans-serif",
+          "font-size": 9,
+          "font-weight": 800,
+          fill: "#FFFFFF",
+        });
+        badgeTxt.textContent = `+${delta}`;
+        badge.appendChild(badgeTxt);
+        labelLayer.appendChild(badge);
+      }
     }
 
     if (clickable) {
@@ -972,13 +1201,15 @@ export function renderHexBoard(
     );
   }
 
-  // Last move subtle trajectory, last pip shift arrow, & active hover preview
-  renderPreviewLayer(
+  // Last move subtle trajectory (below dice), active hover/confirm overlay (above dice)
+  renderPreviewLayers(
+    lastMoveLayer,
     previewLayer,
     state,
     hoveredPreview,
     flipped,
     Boolean(hideLastMoveOverlay),
+    confirmOverlay,
   );
 
   const dragLayer = el("g", { class: "drag-layer", "pointer-events": "none" });
@@ -986,6 +1217,7 @@ export function renderHexBoard(
 
   svg.appendChild(hexLayer);
   svg.appendChild(seamLayer);
+  svg.appendChild(lastMoveLayer);
   svg.appendChild(diceLayer);
   svg.appendChild(previewLayer);
   svg.appendChild(labelLayer);

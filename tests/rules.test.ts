@@ -17,6 +17,7 @@ import {
   getPreviewExchangesForDie,
   getPreviewMovesForDie,
   simulateMove,
+  timeoutGame,
 } from "../src/engine/rules";
 import type { Die, GameState, Player } from "../src/engine/types";
 
@@ -395,5 +396,83 @@ describe("Chase exact rules engine", () => {
     const finished: GameState = { ...start, winner: 1, winReason: "resign" };
     expect(getPreviewMovesForDie(finished, labelToCoord("A2"))).toEqual([]);
     expect(getPreviewExchangesForDie(finished, labelToCoord("A5"))).toEqual([]);
+  });
+
+  it("tracks lastAbsorbed across auto absorption, manual tied boosts, and clears on next move", () => {
+    // Auto absorption: P1 C2(2) captures P2 C4(3); P2 has unique lowest die I1(2) -> I1 becomes 5
+    const autoState = makeCustomState([
+      ["C2", 1, 2],
+      ["A1", 1, 6],
+      ["A2", 1, 6],
+      ["A3", 1, 6],
+      ["A4", 1, 5],
+      ["C4", 2, 3],
+      ["I1", 2, 2],
+      ["I2", 2, 5],
+      ["I3", 2, 5],
+      ["I4", 2, 5],
+      ["I5", 2, 5],
+    ]);
+    const afterAuto = applyAction(autoState, {
+      type: "move",
+      from: labelToCoord("C2"),
+      dir: DIR_E,
+    });
+    expect(afterAuto.pendingAbsorption).toBeNull();
+    expect(afterAuto.lastAbsorbed).toEqual([
+      { coord: labelToCoord("I1"), owner: 2, fromValue: 2, toValue: 5 },
+    ]);
+    expect(afterAuto.lastHighlightCoords).toContainEqual(labelToCoord("I1"));
+
+    // Next non-capture move clears lastAbsorbed
+    const afterQuiet = applyAction(afterAuto, {
+      type: "exchange",
+      from: labelToCoord("I2"),
+      to: labelToCoord("I1"),
+      amount: 1,
+    });
+    expect(afterQuiet.lastAbsorbed).toEqual([]);
+
+    // Manual tied absorption merging two boosts on the same move
+    const tieState = makeCustomState([
+      ["E2", 1, 3],
+      ["A1", 1, 6],
+      ["A2", 1, 6],
+      ["A3", 1, 5],
+      ["A4", 1, 5],
+      ["F5", 2, 3],
+      ["D5", 2, 3],
+      ["I1", 2, 3],
+      ["I2", 2, 4],
+      ["I3", 2, 4],
+      ["I4", 2, 4],
+      ["I5", 2, 4],
+    ]);
+    const s1 = applyAction(tieState, {
+      type: "move",
+      from: labelToCoord("E2"),
+      dir: DIR_E,
+    });
+    expect(s1.pendingAbsorption?.remaining).toBe(3);
+    const s2 = applyAction(s1, { type: "absorb", coord: labelToCoord("I2") });
+    expect(s2.pendingAbsorption?.remaining).toBe(1);
+    const s3 = applyAction(s2, { type: "absorb", coord: labelToCoord("I3") });
+    expect(s3.pendingAbsorption).toBeNull();
+    expect(s3.lastAbsorbed).toEqual([
+      { coord: labelToCoord("I1"), owner: 2, fromValue: 3, toValue: 6 },
+      { coord: labelToCoord("I2"), owner: 2, fromValue: 4, toValue: 6 },
+      { coord: labelToCoord("I3"), owner: 2, fromValue: 4, toValue: 5 },
+    ]);
+    expect(s3.lastHighlightCoords).toContainEqual(labelToCoord("I1"));
+    expect(s3.lastHighlightCoords).toContainEqual(labelToCoord("I2"));
+    expect(s3.lastHighlightCoords).toContainEqual(labelToCoord("I3"));
+  });
+
+  it("marks opponent winner with timeout reason via timeoutGame", () => {
+    const start = createInitialState(1);
+    const timedOut = timeoutGame(start, 1);
+    expect(timedOut.winner).toBe(2);
+    expect(timedOut.winReason).toBe("timeout");
+    expect(timedOut.pendingAbsorption).toBeNull();
   });
 });

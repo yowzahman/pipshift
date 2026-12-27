@@ -1,4 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  type ClockPresetId,
+  type ClockState,
+  getEffectiveClockMs,
+} from "../engine/clock";
 import type {
   ClientMessage,
   CreateRoomResponse,
@@ -12,6 +17,7 @@ import {
   applyRoomAction,
   applyRoomRematch,
   applyRoomResign,
+  applyRoomTimeoutCheck,
   buildPlayersPresence,
   buildRematchVotes,
   createRoomRecord,
@@ -37,6 +43,7 @@ type RoomRow = {
   rematch_p1: number;
   rematch_p2: number;
   first_player: number;
+  clock_json: string | null;
   updated_at: number;
 };
 
@@ -56,9 +63,16 @@ export class GameRoom extends DurableObject<Env> {
           rematch_p1 INTEGER NOT NULL DEFAULT 0,
           rematch_p2 INTEGER NOT NULL DEFAULT 0,
           first_player INTEGER NOT NULL DEFAULT 1,
+          clock_json TEXT,
           updated_at INTEGER NOT NULL
         )
       `);
+      const cols = this.ctx.storage.sql
+        .exec<{ name: string }>("PRAGMA table_info(room_meta)")
+        .toArray();
+      if (!cols.some((c) => c.name === "clock_json")) {
+        this.ctx.storage.sql.exec("ALTER TABLE room_meta ADD COLUMN clock_json TEXT");
+      }
     });
     this.ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair("ping", "pong"),
@@ -68,11 +82,19 @@ export class GameRoom extends DurableObject<Env> {
   private loadRoom(): RoomRecord | null {
     const rows = this.ctx.storage.sql
       .exec<RoomRow>(
-        "SELECT room_code, state_json, seat1_token, seat2_token, seat1_name, seat2_name, rematch_p1, rematch_p2, first_player, updated_at FROM room_meta WHERE id = 1",
+        "SELECT room_code, state_json, seat1_token, seat2_token, seat1_name, seat2_name, rematch_p1, rematch_p2, first_player, clock_json, updated_at FROM room_meta WHERE id = 1",
       )
       .toArray();
     if (rows.length === 0) return null;
     const row = rows[0];
+    let clock: ClockState | null = null;
+    if (row.clock_json) {
+      try {
+        clock = JSON.parse(row.clock_json) as ClockState;
+      } catch {
+        clock = null;
+      }
+    }
     return {
       roomCode: row.room_code,
       state: JSON.parse(row.state_json) as GameState,
@@ -83,6 +105,7 @@ export class GameRoom extends DurableObject<Env> {
       rematchP1: row.rematch_p1 === 1,
       rematchP2: row.rematch_p2 === 1,
       firstPlayer: row.first_player === 2 ? 2 : 1,
+      clock,
       updatedAt: row.updated_at,
     };
   }
@@ -91,8 +114,8 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO room_meta (
         id, room_code, state_json, seat1_token, seat2_token,
-        seat1_name, seat2_name, rematch_p1, rematch_p2, first_player, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        seat1_name, seat2_name, rematch_p1, rematch_p2, first_player, clock_json, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         room_code = excluded.room_code,
         state_json = excluded.state_json,
@@ -103,6 +126,7 @@ export class GameRoom extends DurableObject<Env> {
         rematch_p1 = excluded.rematch_p1,
         rematch_p2 = excluded.rematch_p2,
         first_player = excluded.first_player,
+        clock_json = excluded.clock_json,
         updated_at = excluded.updated_at`,
       record.roomCode,
       JSON.stringify(record.state),
@@ -113,8 +137,30 @@ export class GameRoom extends DurableObject<Env> {
       record.rematchP1 ? 1 : 0,
       record.rematchP2 ? 1 : 0,
       record.firstPlayer as Player,
+      record.clock ? JSON.stringify(record.clock) : null,
       record.updatedAt,
     );
+  }
+
+  private async scheduleNextAlarm(
+    record: RoomRecord,
+    nowMs = Date.now(),
+  ): Promise<void> {
+    const ttlTarget = nowMs + ROOM_TTL_MS;
+    if (
+      record.clock &&
+      record.clock.activePlayer !== null &&
+      record.state.winner === null
+    ) {
+      const rem = getEffectiveClockMs(record.clock, nowMs)[
+        record.clock.activePlayer
+      ];
+      await this.ctx.storage.setAlarm(
+        Math.min(ttlTarget, nowMs + Math.max(250, rem + 250)),
+      );
+      return;
+    }
+    await this.ctx.storage.setAlarm(ttlTarget);
   }
 
   private getConnectedSeats(): Set<Seat> {
@@ -142,6 +188,8 @@ export class GameRoom extends DurableObject<Env> {
       state: record.state,
       players: buildPlayersPresence(record, this.getConnectedSeats()),
       rematch: buildRematchVotes(record),
+      clock: record.clock,
+      serverNow: Date.now(),
     };
     const encoded = JSON.stringify(msg);
     for (const ws of this.ctx.getWebSockets()) {
@@ -154,7 +202,11 @@ export class GameRoom extends DurableObject<Env> {
     }
   }
 
-  async initRoom(roomCode: string, hostName?: string): Promise<CreateRoomResponse> {
+  async initRoom(
+    roomCode: string,
+    hostName?: string,
+    clockPreset: ClockPresetId = "off",
+  ): Promise<CreateRoomResponse> {
     const existing = this.loadRoom();
     if (existing) {
       return {
@@ -165,14 +217,21 @@ export class GameRoom extends DurableObject<Env> {
     }
 
     const token = crypto.randomUUID();
-    const record = createRoomRecord(roomCode, token, Date.now(), hostName);
+    const record = createRoomRecord(
+      roomCode,
+      token,
+      Date.now(),
+      hostName,
+      clockPreset,
+    );
     this.saveRoom(record);
-    await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+    await this.scheduleNextAlarm(record);
 
     console.log(
       JSON.stringify({
         event: "room_created",
         roomCode,
+        clockPreset,
       }),
     );
 
@@ -184,9 +243,16 @@ export class GameRoom extends DurableObject<Env> {
   }
 
   async getSummary(roomCode: string): Promise<RoomSummaryResponse> {
-    const record = this.loadRoom();
+    let record = this.loadRoom();
     if (!record) {
       return { roomCode, exists: false };
+    }
+    const check = applyRoomTimeoutCheck(record, Date.now());
+    if (check.changed) {
+      record = check.record;
+      this.saveRoom(record);
+      this.broadcastState(record);
+      await this.scheduleNextAlarm(record);
     }
     const connected = this.getConnectedSeats();
     return {
@@ -196,6 +262,7 @@ export class GameRoom extends DurableObject<Env> {
       winner: record.state.winner,
       turnNumber: record.state.turnNumber,
       connectedCount: this.ctx.getWebSockets().length,
+      clock: record.clock,
     };
   }
 
@@ -205,9 +272,16 @@ export class GameRoom extends DurableObject<Env> {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
 
-    const record = this.loadRoom();
+    let record = this.loadRoom();
     if (!record) {
       return Response.json({ error: "Room not found" }, { status: 404 });
+    }
+
+    const nowMs = Date.now();
+    const preCheck = applyRoomTimeoutCheck(record, nowMs);
+    if (preCheck.changed) {
+      record = preCheck.record;
+      this.saveRoom(record);
     }
 
     const url = new URL(request.url);
@@ -219,7 +293,7 @@ export class GameRoom extends DurableObject<Env> {
       providedToken,
       providedName,
       () => crypto.randomUUID(),
-      Date.now(),
+      nowMs,
     );
 
     if (joinRes.changed) {
@@ -244,7 +318,7 @@ export class GameRoom extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [`seat-${joinRes.seat}`]);
     server.serializeAttachment(attachment);
 
-    await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+    await this.scheduleNextAlarm(joinRes.record, nowMs);
 
     const welcome: ServerMessage = {
       type: "welcome",
@@ -254,6 +328,8 @@ export class GameRoom extends DurableObject<Env> {
       state: joinRes.record.state,
       players: buildPlayersPresence(joinRes.record, this.getConnectedSeats()),
       rematch: buildRematchVotes(joinRes.record),
+      clock: joinRes.record.clock,
+      serverNow: Date.now(),
     };
     this.send(server, welcome);
     this.broadcastState(joinRes.record, server);
@@ -275,7 +351,7 @@ export class GameRoom extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
 
-    const record = this.loadRoom();
+    let record = this.loadRoom();
     if (!record) {
       this.send(ws, { type: "error", message: "Room no longer exists." });
       return;
@@ -295,42 +371,63 @@ export class GameRoom extends DurableObject<Env> {
       return;
     }
 
+    const nowMs = Date.now();
+    if (
+      parsed.type === "claim_timeout" ||
+      parsed.type === "action" ||
+      parsed.type === "resign"
+    ) {
+      const check = applyRoomTimeoutCheck(record, nowMs);
+      if (check.changed) {
+        record = check.record;
+        this.saveRoom(record);
+        this.broadcastState(record);
+        await this.scheduleNextAlarm(record, nowMs);
+        return;
+      }
+      if (parsed.type === "claim_timeout") {
+        return;
+      }
+    }
+
     if (parsed.type === "action") {
-      const res = applyRoomAction(record, attachment.seat, parsed.action, Date.now());
+      const res = applyRoomAction(record, attachment.seat, parsed.action, nowMs);
       if (!res.ok) {
         this.send(ws, { type: "error", message: res.error });
         return;
       }
       this.saveRoom(res.record);
-      await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+      await this.scheduleNextAlarm(res.record, nowMs);
       this.broadcastState(res.record);
       return;
     }
 
     if (parsed.type === "resign") {
-      const res = applyRoomResign(record, attachment.seat, Date.now());
+      const res = applyRoomResign(record, attachment.seat, nowMs);
       if (!res.ok) {
         this.send(ws, { type: "error", message: res.error });
         return;
       }
       this.saveRoom(res.record);
+      await this.scheduleNextAlarm(res.record, nowMs);
       this.broadcastState(res.record);
       return;
     }
 
     if (parsed.type === "rematch") {
-      const res = applyRoomRematch(record, attachment.seat, Date.now());
+      const res = applyRoomRematch(record, attachment.seat, nowMs);
       if (!res.ok) {
         this.send(ws, { type: "error", message: res.error });
         return;
       }
       this.saveRoom(res.record);
+      await this.scheduleNextAlarm(res.record, nowMs);
       this.broadcastState(res.record);
       return;
     }
 
     if (parsed.type === "rename") {
-      const updated = renameRoomSeat(record, attachment.seat, parsed.name, Date.now());
+      const updated = renameRoomSeat(record, attachment.seat, parsed.name, nowMs);
       this.saveRoom(updated);
       this.broadcastState(updated);
       return;
@@ -354,6 +451,14 @@ export class GameRoom extends DurableObject<Env> {
     if (!record) return;
 
     const now = Date.now();
+    const check = applyRoomTimeoutCheck(record, now);
+    if (check.changed) {
+      this.saveRoom(check.record);
+      this.broadcastState(check.record);
+      await this.scheduleNextAlarm(check.record, now);
+      return;
+    }
+
     const idleMs = now - record.updatedAt;
     if (this.ctx.getWebSockets().length === 0 && idleMs >= ROOM_TTL_MS) {
       this.ctx.storage.sql.exec("DELETE FROM room_meta WHERE id = 1");
@@ -366,6 +471,6 @@ export class GameRoom extends DurableObject<Env> {
       return;
     }
 
-    await this.ctx.storage.setAlarm(now + ROOM_TTL_MS);
+    await this.scheduleNextAlarm(record, now);
   }
 }

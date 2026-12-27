@@ -1,3 +1,4 @@
+import type { ClockPresetId } from "../engine/clock";
 import type {
   ClientMessage,
   CreateRoomResponse,
@@ -60,11 +61,14 @@ export async function checkOnlineRoomExists(
   }
 }
 
-export async function createOnlineRoom(name?: string): Promise<CreateRoomResponse> {
+export async function createOnlineRoom(
+  name?: string,
+  clock: ClockPresetId = "off",
+): Promise<CreateRoomResponse> {
   const res = await fetch("/api/rooms", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: name ?? "" }),
+    body: JSON.stringify({ name: name ?? "", clock }),
   });
   if (!res.ok) {
     throw new Error("Could not create room. Please try again.");
@@ -204,6 +208,10 @@ export class OnlineRoomClient {
 
   sendRename(name: string): void {
     this.send({ type: "rename", name });
+  }
+
+  sendClaimTimeout(): void {
+    this.send({ type: "claim_timeout" });
   }
 
   private send(msg: ClientMessage): void {

@@ -17,6 +17,7 @@ Tactical cylindrical hex dice strategy game running on Cloudflare Workers with S
 │   │   ├── types.ts        # Core board, die, action, preview, and state types
 │   │   ├── board.ts        # 9x9 cylindrical hex geometry, wraparound, ricochet & split exits
 │   │   ├── rules.ts        # Move, push chain, Split Core, capture, reassign & shift rules
+│   │   ├── clock.ts        # Shared chess clock presets, countdown, increment & formatting
 │   │   ├── ai.ts           # Selectable Easy/Medium/Hard alpha-beta AI opponent
 │   │   └── protocol.ts     # Shared REST and WebSocket message contracts
 │   ├── worker/             # Cloudflare Worker backend & Durable Object
@@ -40,11 +41,13 @@ Tactical cylindrical hex dice strategy game running on Cloudflare Workers with S
 ├── tests/                  # Vitest test suites
 │   ├── board.test.ts       # Hex geometry, wraparound, ricochet & split exit tests
 │   ├── rules.test.ts       # Full rules coverage + 150-ply invariant fuzz test
+│   ├── clock.test.ts       # Chess clock presets, countdown, pause, increment & formatting tests
 │   ├── ai.test.ts          # AI legality, tactical captures, absorption & latency tests
 │   ├── animator.test.ts    # Animation plan timing, wraparound, split & pip-shift tests
 │   ├── drag-shift.test.ts  # Drag pip-shift drop target, mirror & flipped-board tests
 │   ├── autosave.test.ts    # Cookie auto-save encoding, replay, snapshot & validation tests
-│   └── room.test.ts        # Online room state machine & seat/rematch invariant tests
+│   ├── player-labels.test.ts # Online name localization & confirmation dialog copy tests
+│   └── room.test.ts        # Online room state machine, clock, timeout & seat/rematch tests
 ├── wrangler.jsonc          # Worker config, GameRoom DO binding, migration & observability
 ├── package.json            # npm scripts & devDependencies
 ├── tsconfig.json           # Strict TypeScript config

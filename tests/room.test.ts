@@ -4,6 +4,7 @@ import {
   applyRoomAction,
   applyRoomRematch,
   applyRoomResign,
+  applyRoomTimeoutCheck,
   buildPlayersPresence,
   createRoomRecord,
   resolveSeatJoin,
@@ -82,5 +83,51 @@ describe("online room state machine", () => {
     expect(joined[1].joined).toBe(true);
     expect(joined[2].joined).toBe(true);
     expect(joined[2].connected).toBe(false);
+  });
+
+  it("runs online chess clock with join start, increment, timeout, and rematch reset", () => {
+    const room = createRoomRecord("CLK123", "tok-1", 1_000, "Alice", "3+2");
+    expect(room.clock?.presetId).toBe("3+2");
+    expect(room.clock?.activePlayer).toBeNull();
+    expect(room.clock?.lastTickAt).toBeNull();
+
+    // Waiting for seat 2 does not count down
+    expect(applyRoomTimeoutCheck(room, 999_999).changed).toBe(false);
+
+    // Seat 2 joins at t=5000 -> clock starts on Seat 1
+    const joined = resolveSeatJoin(room, null, "Bob", () => "tok-2", 5_000).record;
+    expect(joined.clock?.activePlayer).toBe(1);
+    expect(joined.clock?.lastTickAt).toBe(5_000);
+
+    // Seat 1 moves at t=9000 (-4s, +2s increment = 178000ms remaining)
+    const afterP1 = applyRoomAction(
+      joined,
+      1,
+      { type: "move", from: labelToCoord("A1"), dir: DIR_E },
+      9_000,
+    );
+    expect(afterP1.ok).toBe(true);
+    if (!afterP1.ok) return;
+    expect(afterP1.record.clock?.remainingMs[1]).toBe(178_000);
+    expect(afterP1.record.clock?.activePlayer).toBe(2);
+    expect(afterP1.record.clock?.lastTickAt).toBe(9_000);
+
+    // Seat 2 flags at t=189000
+    const timeoutRes = applyRoomTimeoutCheck(afterP1.record, 189_000);
+    expect(timeoutRes.changed).toBe(true);
+    expect(timeoutRes.record.state.winner).toBe(1);
+    expect(timeoutRes.record.state.winReason).toBe("timeout");
+    expect(timeoutRes.record.clock?.remainingMs[2]).toBe(0);
+    expect(timeoutRes.record.clock?.activePlayer).toBeNull();
+
+    // Mutual rematch resets a fresh clock running for next starter (Seat 2)
+    const v1 = applyRoomRematch(timeoutRes.record, 1, 190_000);
+    if (!v1.ok) return;
+    const v2 = applyRoomRematch(v1.record, 2, 191_000);
+    expect(v2.ok && v2.restarted).toBe(true);
+    if (!v2.ok) return;
+    expect(v2.record.clock?.remainingMs).toEqual({ 1: 180_000, 2: 180_000 });
+    expect(v2.record.clock?.activePlayer).toBe(2);
+    expect(v2.record.clock?.lastTickAt).toBe(191_000);
   });
 });

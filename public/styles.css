@@ -419,6 +419,7 @@
     margin-inline: auto;
     user-select: none;
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .board-svg {
@@ -452,8 +453,10 @@
       stroke-width 140ms var(--ease-out);
   }
 
-  .hex-cell.is-clickable:hover .hex-poly {
-    filter: brightness(0.96);
+  @media (hover: hover) and (pointer: fine) {
+    .hex-cell.is-clickable:hover .hex-poly {
+      filter: brightness(0.96);
+    }
   }
 
   .die-group {

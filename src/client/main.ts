@@ -26,7 +26,7 @@ import {
   saveAutoSaveCookie,
   type UndoEntry,
 } from "./autosave";
-import { renderHexBoard } from "./board-svg";
+import { renderHexBoard, updateBoardHoverPreview } from "./board-svg";
 import {
   OnlineRoomClient,
   checkOnlineRoomExists,
@@ -61,6 +61,7 @@ let animationsEnabled = true;
 let boardSizePercent = BOARD_SIZE_DEFAULT;
 let activeAnimation: ActiveAnimationHandle | null = null;
 let activeDrag: DragControllerHandle | null = null;
+let currentBoardSvg: SVGSVGElement | null = null;
 let pendingPipShiftActions: ExchangeAction[] = [];
 let pendingPromptTimer: number | null = null;
 let aiTimer: number | null = null;
@@ -644,7 +645,9 @@ function handleHexHover(preview: MovePreview | null): void {
   if (activeAnimation !== null) return;
   if (hoveredPreview === preview) return;
   hoveredPreview = preview;
-  renderBoardOnly();
+  if (currentBoardSvg) {
+    updateBoardHoverPreview(currentBoardSvg, state, hoveredPreview, flipped);
+  }
 }
 
 function renderBoardOnly(extra?: {
@@ -689,6 +692,7 @@ function renderBoardOnly(extra?: {
     onHexClick: handleHexClick,
     onHexHover: handleHexHover,
   });
+  currentBoardSvg = svg;
 
   if (canDrag) {
     activeDrag = attachPipShiftDrag({

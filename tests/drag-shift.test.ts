@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { BOARD_METRICS, hexCenter, rawHexCenter, transformPoint } from "../src/client/board-svg";
-import { findPipShiftDropTarget } from "../src/client/pip-shift-drag";
+import {
+  BOARD_METRICS,
+  hexCenter,
+  rawHexCenter,
+  shouldTriggerHoverPreview,
+  transformPoint,
+} from "../src/client/board-svg";
+import {
+  findPipShiftDropTarget,
+  getDragThresholdPx,
+} from "../src/client/pip-shift-drag";
 import { labelToCoord } from "../src/engine/board";
 
 describe("findPipShiftDropTarget", () => {
@@ -104,5 +113,21 @@ describe("findPipShiftDropTarget", () => {
         true,
       ),
     ).toBeNull();
+  });
+});
+
+describe("touch and pointer safeguards", () => {
+  it("triggers hover previews only for mouse pointers", () => {
+    expect(shouldTriggerHoverPreview("mouse")).toBe(true);
+    expect(shouldTriggerHoverPreview("touch")).toBe(false);
+    expect(shouldTriggerHoverPreview("pen")).toBe(false);
+    expect(shouldTriggerHoverPreview("")).toBe(false);
+  });
+
+  it("uses a larger drag threshold for touch than mouse or pen", () => {
+    expect(getDragThresholdPx("touch")).toBe(14);
+    expect(getDragThresholdPx("touch")).toBeGreaterThan(getDragThresholdPx("mouse"));
+    expect(getDragThresholdPx("mouse")).toBe(8);
+    expect(getDragThresholdPx("pen")).toBe(8);
   });
 });

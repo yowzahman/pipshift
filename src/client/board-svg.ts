@@ -515,6 +515,50 @@ function drawLastExchangeOverlay(
   }
 }
 
+export function shouldTriggerHoverPreview(pointerType: string): boolean {
+  return pointerType === "mouse";
+}
+
+function renderPreviewLayer(
+  previewLayer: SVGGElement,
+  state: GameState,
+  hoveredPreview: MovePreview | null,
+  flipped: boolean,
+  hideLastMoveOverlay: boolean,
+): void {
+  if (!hideLastMoveOverlay && !hoveredPreview) {
+    if (state.lastMovePreview) {
+      drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
+    } else {
+      const lastEntry = state.history[state.history.length - 1];
+      if (lastEntry?.action.type === "exchange") {
+        drawLastExchangeOverlay(
+          previewLayer,
+          lastEntry.action.from,
+          lastEntry.action.to,
+          flipped,
+        );
+      }
+    }
+  }
+  if (hoveredPreview) {
+    drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
+  }
+}
+
+export function updateBoardHoverPreview(
+  svg: SVGSVGElement,
+  state: GameState,
+  hoveredPreview: MovePreview | null,
+  flipped: boolean,
+  hideLastMoveOverlay = false,
+): void {
+  const previewLayer = svg.querySelector("g.preview-layer") as SVGGElement | null;
+  if (!previewLayer) return;
+  previewLayer.replaceChildren();
+  renderPreviewLayer(previewLayer, state, hoveredPreview, flipped, hideLastMoveOverlay);
+}
+
 export interface BoardRenderOptions {
   state: GameState;
   selectedCoord: Coord | null;
@@ -826,8 +870,16 @@ export function renderHexBoard(
         });
       }
       if (moveTarget) {
-        cellGroup.addEventListener("pointerenter", () => onHexHover(moveTarget));
-        cellGroup.addEventListener("pointerleave", () => onHexHover(null));
+        cellGroup.addEventListener("pointerenter", (e) => {
+          if (shouldTriggerHoverPreview(e.pointerType)) {
+            onHexHover(moveTarget);
+          }
+        });
+        cellGroup.addEventListener("pointerleave", (e) => {
+          if (shouldTriggerHoverPreview(e.pointerType)) {
+            onHexHover(null);
+          }
+        });
       }
     }
 
@@ -890,24 +942,13 @@ export function renderHexBoard(
   }
 
   // Last move subtle trajectory, last pip shift arrow, & active hover preview
-  if (!hideLastMoveOverlay && !hoveredPreview) {
-    if (state.lastMovePreview) {
-      drawPreviewOverlay(previewLayer, state.lastMovePreview, flipped, true);
-    } else {
-      const lastEntry = state.history[state.history.length - 1];
-      if (lastEntry?.action.type === "exchange") {
-        drawLastExchangeOverlay(
-          previewLayer,
-          lastEntry.action.from,
-          lastEntry.action.to,
-          flipped,
-        );
-      }
-    }
-  }
-  if (hoveredPreview) {
-    drawPreviewOverlay(previewLayer, hoveredPreview, flipped, false);
-  }
+  renderPreviewLayer(
+    previewLayer,
+    state,
+    hoveredPreview,
+    flipped,
+    Boolean(hideLastMoveOverlay),
+  );
 
   const dragLayer = el("g", { class: "drag-layer", "pointer-events": "none" });
   const animLayer = el("g", { class: "anim-layer", "pointer-events": "none" });

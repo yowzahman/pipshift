@@ -237,7 +237,14 @@ function drawArrowTether(
   );
 }
 
-const DRAG_THRESHOLD_PX = 8;
+const MOUSE_DRAG_THRESHOLD_PX = 8;
+const TOUCH_DRAG_THRESHOLD_PX = 14;
+
+export function getDragThresholdPx(pointerType: string): number {
+  return pointerType === "touch"
+    ? TOUCH_DRAG_THRESHOLD_PX
+    : MOUSE_DRAG_THRESHOLD_PX;
+}
 
 export function attachPipShiftDrag(
   opts: PipShiftDragOptions,
@@ -427,7 +434,7 @@ export function attachPipShiftDrag(
         return;
       }
       if (!active) {
-        if (Math.hypot(me.clientX - startX, me.clientY - startY) < DRAG_THRESHOLD_PX) {
+        if (Math.hypot(me.clientX - startX, me.clientY - startY) < getDragThresholdPx(me.pointerType)) {
           return;
         }
         active = true;

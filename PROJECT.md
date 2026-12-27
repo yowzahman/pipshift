@@ -29,6 +29,7 @@ Tactical cylindrical hex dice strategy game running on Cloudflare Workers with S
 │       ├── animation-plan.ts # Pure transition planner for slides, bumps, splits & pip shifts
 │       ├── animator.ts     # 60fps SVG move, portal, ricochet, capture & pip-shift player
 │       ├── pip-shift-drag.ts # Drag-to-shift SVG gesture handler and seam/mirror hit tester
+│       ├── player-labels.ts # Online name resolution, note localization & confirm copy helpers
 │       ├── autosave.ts     # Cookie-based auto-save (action log + snapshot) & seat cookie helpers
 │       ├── online.ts       # WebSocket client, token cookie mirror & auto-reconnect helpers
 │       └── sound.ts        # Optional Web Audio tactile sound synthesizer

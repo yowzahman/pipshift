@@ -14,6 +14,8 @@ import {
   createInitialState,
   getAllLegalActions,
   getPlayerStats,
+  getPreviewExchangesForDie,
+  getPreviewMovesForDie,
   simulateMove,
 } from "../src/engine/rules";
 import type { Die, GameState, Player } from "../src/engine/types";
@@ -353,5 +355,45 @@ describe("Chase exact rules engine", () => {
     void DIR_NE;
     void DIR_NW;
     void DIR_SE;
+  });
+
+  it("previews moves and exchanges for either side while waiting or absorbing, except after game over", () => {
+    const start = createInitialState(1);
+    const p1Moves = getPreviewMovesForDie(start, labelToCoord("A2"));
+    const p2Moves = getPreviewMovesForDie(start, labelToCoord("I2"));
+    expect(p1Moves.length).toBeGreaterThan(0);
+    expect(p2Moves.length).toBeGreaterThan(0);
+
+    const p2Exchanges = getPreviewExchangesForDie(start, labelToCoord("I5"));
+    expect(p2Exchanges.length).toBeGreaterThan(0);
+
+    // During pendingAbsorption, preview still returns legal slides/exchanges for either side
+    const splitState = makeCustomState([
+      ["E2", 1, 3],
+      ["A1", 1, 6],
+      ["A2", 1, 6],
+      ["A3", 1, 5],
+      ["A4", 1, 5],
+      ["F5", 2, 3],
+      ["D5", 2, 3],
+      ["I1", 2, 3],
+      ["I2", 2, 4],
+      ["I3", 2, 4],
+      ["I4", 2, 4],
+      ["I5", 2, 4],
+    ]);
+    const absorbing = applyAction(splitState, {
+      type: "move",
+      from: labelToCoord("E2"),
+      dir: DIR_E,
+    });
+    expect(absorbing.pendingAbsorption).not.toBeNull();
+    expect(getPreviewMovesForDie(absorbing, labelToCoord("A1")).length).toBeGreaterThan(0);
+    expect(getPreviewExchangesForDie(absorbing, labelToCoord("I2")).length).toBeGreaterThan(0);
+
+    // After winner is decided, preview helpers return empty arrays
+    const finished: GameState = { ...start, winner: 1, winReason: "resign" };
+    expect(getPreviewMovesForDie(finished, labelToCoord("A2"))).toEqual([]);
+    expect(getPreviewExchangesForDie(finished, labelToCoord("A5"))).toEqual([]);
   });
 });

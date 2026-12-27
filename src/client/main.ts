@@ -8,6 +8,8 @@ import {
   getLegalExchangesForDie,
   getLegalMovesForDie,
   getPlayerStats,
+  getPreviewExchangesForDie,
+  getPreviewMovesForDie,
 } from "../engine/rules";
 import type {
   Coord,
@@ -35,12 +37,19 @@ import {
   getSavedRoomToken,
 } from "./online";
 import { attachPipShiftDrag, type DragControllerHandle } from "./pip-shift-drag";
+import {
+  describeActionForConfirm,
+  formatPlayerStripName,
+  localizePlayerNamesInText,
+  resolvePlayerName,
+} from "./player-labels";
 import { SoundEffects } from "./sound";
 
 type AppMode = "ai" | "local" | "online";
 
 const ANIMATE_STORAGE_KEY = "pipshift_animate";
 const BOARD_SIZE_STORAGE_KEY = "pipshift_board_size";
+const CONFIRM_MOVE_STORAGE_KEY = "pipshift_confirm_move";
 const BOARD_SIZE_MIN = 55;
 const BOARD_SIZE_MAX = 130;
 const BOARD_SIZE_DEFAULT = 100;
@@ -56,13 +65,16 @@ let selectedCoord: Coord | null = null;
 let legalMoves: MovePreview[] = [];
 let legalExchanges: ExchangeAction[] = [];
 let hoveredPreview: MovePreview | null = null;
+let pinnedPreview: MovePreview | null = null;
 let flipped = false;
 let animationsEnabled = true;
+let confirmMovesEnabled = false;
 let boardSizePercent = BOARD_SIZE_DEFAULT;
 let activeAnimation: ActiveAnimationHandle | null = null;
 let activeDrag: DragControllerHandle | null = null;
 let currentBoardSvg: SVGSVGElement | null = null;
 let pendingPipShiftActions: ExchangeAction[] = [];
+let pendingConfirmAction: { action: GameAction; stateRef: GameState } | null = null;
 let pendingPromptTimer: number | null = null;
 let aiTimer: number | null = null;
 let lastGameOverTurnKey = "";
@@ -100,6 +112,7 @@ const btnSound = byId<HTMLButtonElement>("btn-sound");
 const btnUndo = byId<HTMLButtonElement>("btn-undo");
 const btnFlip = byId<HTMLButtonElement>("btn-flip");
 const btnResign = byId<HTMLButtonElement>("btn-resign");
+const confirmMoveToggle = byId<HTMLInputElement>("confirm-move-toggle");
 const boardSizeSlider = byId<HTMLInputElement>("board-size-slider");
 const boardSizeValue = byId<HTMLSpanElement>("board-size-value");
 const btnBoardSizeFit = byId<HTMLButtonElement>("btn-board-size-fit");
@@ -149,6 +162,11 @@ const pipShiftTitle = byId<HTMLHeadingElement>("pipshift-title");
 const pipShiftPair = byId<HTMLDivElement>("pipshift-pair");
 const pipShiftOptions = byId<HTMLDivElement>("pipshift-options");
 
+const confirmMoveDialog = byId<HTMLDialogElement>("confirm-move-dialog");
+const confirmMoveSummary = byId<HTMLParagraphElement>("confirm-move-summary");
+const confirmMoveDetail = byId<HTMLParagraphElement>("confirm-move-detail");
+const btnConfirmSubmit = byId<HTMLButtonElement>("btn-confirm-submit");
+
 function initBrandAndFallbacks(): void {
   brandTitle.textContent = BRAND_NAME;
   document.title = `${BRAND_NAME} - Cylindrical Hex Dice Strategy`;
@@ -191,6 +209,31 @@ function initBrandAndFallbacks(): void {
     });
   }
 
+  confirmMoveDialog.addEventListener("close", () => {
+    const confirmed = confirmMoveDialog.returnValue === "confirm";
+    confirmMoveDialog.returnValue = "";
+    const pending = pendingConfirmAction;
+    pendingConfirmAction = null;
+    if (
+      confirmed &&
+      pending &&
+      state === pending.stateRef &&
+      activeAnimation === null
+    ) {
+      commitAction(pending.action);
+    } else {
+      hoveredPreview = null;
+      if (currentBoardSvg) {
+        updateBoardHoverPreview(
+          currentBoardSvg,
+          state,
+          activeHoverPreview(),
+          flipped,
+        );
+      }
+    }
+  });
+
   pipShiftDialog.addEventListener("keydown", (e) => {
     if (!pipShiftDialog.open) return;
     if (!/^[1-5]$/.test(e.key)) return;
@@ -199,13 +242,14 @@ function initBrandAndFallbacks(): void {
     if (!match) return;
     e.preventDefault();
     closePipShiftDialog();
-    executeAction(match);
+    requestAction(match);
   });
 
   try {
     const savedName = localStorage.getItem("pipshift_player_name");
     if (savedName) playerNameInput.value = savedName;
     animationsEnabled = localStorage.getItem(ANIMATE_STORAGE_KEY) !== "0";
+    confirmMovesEnabled = localStorage.getItem(CONFIRM_MOVE_STORAGE_KEY) === "1";
     const savedSize = localStorage.getItem(BOARD_SIZE_STORAGE_KEY);
     if (savedSize !== null) {
       const parsed = Number(savedSize);
@@ -216,6 +260,18 @@ function initBrandAndFallbacks(): void {
   } catch {
     // Ignore storage errors.
   }
+  confirmMoveToggle.checked = confirmMovesEnabled;
+  confirmMoveToggle.addEventListener("change", () => {
+    confirmMovesEnabled = confirmMoveToggle.checked;
+    try {
+      localStorage.setItem(
+        CONFIRM_MOVE_STORAGE_KEY,
+        confirmMovesEnabled ? "1" : "0",
+      );
+    } catch {
+      // Ignore storage errors.
+    }
+  });
   syncAnimateButton();
   applyBoardSize(boardSizePercent, false);
   syncBoardChromeHeight();
@@ -317,6 +373,26 @@ function activeActor(): Player {
     : state.currentPlayer;
 }
 
+function playerName(player: Player): string {
+  return resolvePlayerName(player, mode, onlinePlayers);
+}
+
+function currentPlayerNames(): Record<Player, string> {
+  return { 1: playerName(1), 2: playerName(2) };
+}
+
+function activeHoverPreview(): MovePreview | null {
+  return hoveredPreview ?? pinnedPreview;
+}
+
+function isWaitingForSeat2(): boolean {
+  return (
+    mode === "online" &&
+    onlineRoomCode !== null &&
+    onlinePlayers?.[2]?.joined === false
+  );
+}
+
 function getInteractivePlayer(): Player | null {
   if (state.winner !== null) return null;
   const actor = activeActor();
@@ -329,10 +405,20 @@ function getInteractivePlayer(): Player | null {
   }
   if (mode === "online") {
     if (!onlineRoomCode || onlineConnStatus !== "open") return null;
+    if (isWaitingForSeat2()) return null;
     if (onlineSeat !== 1 && onlineSeat !== 2) return null;
     return onlineSeat === actor ? actor : null;
   }
   return null;
+}
+
+function isOnlineInspectMode(): boolean {
+  return (
+    mode === "online" &&
+    onlineRoomCode !== null &&
+    state.winner === null &&
+    getInteractivePlayer() === null
+  );
 }
 
 function clearSelection(): void {
@@ -340,6 +426,7 @@ function clearSelection(): void {
   legalMoves = [];
   legalExchanges = [];
   hoveredPreview = null;
+  pinnedPreview = null;
 }
 
 function cancelAiTimer(): void {
@@ -380,6 +467,13 @@ function closePipShiftDialog(): void {
   pendingPipShiftActions = [];
   if (pipShiftDialog.open) {
     pipShiftDialog.close();
+  }
+}
+
+function closeConfirmMoveDialog(): void {
+  pendingConfirmAction = null;
+  if (confirmMoveDialog.open) {
+    confirmMoveDialog.close();
   }
 }
 
@@ -452,7 +546,7 @@ function openPipShiftPrompt(
     btn.appendChild(result);
     btn.addEventListener("click", () => {
       closePipShiftDialog();
-      executeAction(ex);
+      requestAction(ex);
     });
     if (!firstBtn) firstBtn = btn;
     pipShiftOptions.appendChild(btn);
@@ -512,6 +606,7 @@ function commitStateTransition(
   onComplete?: () => void,
 ): void {
   closePipShiftDialog();
+  closeConfirmMoveDialog();
   abortAnimation();
   state = next;
   if (mode !== "online") {
@@ -539,7 +634,7 @@ function commitStateTransition(
   });
 }
 
-function executeAction(action: GameAction): void {
+function commitAction(action: GameAction): void {
   if (activeAnimation !== null) return;
   if (mode === "online") {
     if (!roomClient) return;
@@ -562,6 +657,31 @@ function executeAction(action: GameAction): void {
     statusText.textContent =
       err instanceof Error ? err.message : "Could not complete that action.";
   }
+}
+
+function requestAction(action: GameAction, previewHint?: MovePreview | null): void {
+  if (activeAnimation !== null) return;
+  if (!confirmMovesEnabled) {
+    commitAction(action);
+    return;
+  }
+  pendingConfirmAction = { action, stateRef: state };
+  if (previewHint && currentBoardSvg) {
+    hoveredPreview = previewHint;
+    updateBoardHoverPreview(currentBoardSvg, state, previewHint, flipped);
+  }
+  const { summary, detail } = describeActionForConfirm(
+    state,
+    action,
+    currentPlayerNames(),
+    previewHint,
+  );
+  confirmMoveSummary.textContent = summary;
+  confirmMoveDetail.textContent = detail;
+  if (!confirmMoveDialog.open) {
+    confirmMoveDialog.showModal();
+  }
+  btnConfirmSubmit.focus();
 }
 
 function maybeScheduleAiTurn(): void {
@@ -597,7 +717,59 @@ function maybeScheduleAiTurn(): void {
 function handleHexClick(coord: Coord): void {
   if (activeAnimation !== null) return;
   const interactive = getInteractivePlayer();
-  if (interactive === null) return;
+
+  // Read-only piece inspection while waiting online (or spectating)
+  if (interactive === null) {
+    if (!isOnlineInspectMode()) return;
+
+    if (selectedCoord) {
+      if (sameCoord(selectedCoord, coord)) {
+        clearSelection();
+        render();
+        return;
+      }
+
+      const matchingMove = legalMoves.find((m) => sameCoord(m.to, coord));
+      if (matchingMove) {
+        const unpinning =
+          pinnedPreview !== null &&
+          sameCoord(pinnedPreview.to, coord) &&
+          pinnedPreview.dir === matchingMove.dir;
+        if (unpinning) {
+          pinnedPreview = null;
+          hoveredPreview = null;
+        } else {
+          pinnedPreview = matchingMove;
+        }
+        if (currentBoardSvg) {
+          updateBoardHoverPreview(
+            currentBoardSvg,
+            state,
+            activeHoverPreview(),
+            flipped,
+          );
+        }
+        sound.play("select");
+        return;
+      }
+    }
+
+    const die = state.board[coord.r][coord.c];
+    if (die) {
+      selectedCoord = coord;
+      legalMoves = getPreviewMovesForDie(state, coord);
+      legalExchanges = getPreviewExchangesForDie(state, coord);
+      hoveredPreview = null;
+      pinnedPreview = null;
+      sound.play("select");
+      render();
+      return;
+    }
+
+    clearSelection();
+    render();
+    return;
+  }
 
   // Forced choice during tied pip absorption
   if (state.pendingAbsorption) {
@@ -605,7 +777,7 @@ function handleHexClick(coord: Coord): void {
       sameCoord(c, coord),
     );
     if (eligible) {
-      executeAction({ type: "absorb", coord });
+      requestAction({ type: "absorb", coord });
     }
     return;
   }
@@ -614,7 +786,10 @@ function handleHexClick(coord: Coord): void {
   if (selectedCoord) {
     const matchingMove = legalMoves.find((m) => sameCoord(m.to, coord));
     if (matchingMove) {
-      executeAction({ type: "move", from: selectedCoord, dir: matchingMove.dir });
+      requestAction(
+        { type: "move", from: selectedCoord, dir: matchingMove.dir },
+        matchingMove,
+      );
       return;
     }
 
@@ -632,6 +807,7 @@ function handleHexClick(coord: Coord): void {
     legalMoves = getLegalMovesForDie(state, coord);
     legalExchanges = getLegalExchangesForDie(state, coord);
     hoveredPreview = null;
+    pinnedPreview = null;
     sound.play("select");
     render();
     return;
@@ -646,7 +822,12 @@ function handleHexHover(preview: MovePreview | null): void {
   if (hoveredPreview === preview) return;
   hoveredPreview = preview;
   if (currentBoardSvg) {
-    updateBoardHoverPreview(currentBoardSvg, state, hoveredPreview, flipped);
+    updateBoardHoverPreview(
+      currentBoardSvg,
+      state,
+      activeHoverPreview(),
+      flipped,
+    );
   }
 }
 
@@ -683,9 +864,11 @@ function renderBoardOnly(extra?: {
     selectedCoord,
     legalMoves,
     exchangePartners,
-    hoveredPreview,
+    hoveredPreview: activeHoverPreview(),
     flipped,
     interactivePlayer,
+    playerNames: currentPlayerNames(),
+    allowInspectAllDice: activeAnimation === null && isOnlineInspectMode(),
     hiddenDieCoords: extra?.hiddenDieCoords,
     hideLastMoveOverlay: extra?.hideLastMoveOverlay,
     draggableGiverCoords,
@@ -703,6 +886,7 @@ function renderBoardOnly(extra?: {
       isBlocked: () =>
         activeAnimation !== null ||
         pipShiftDialog.open ||
+        confirmMoveDialog.open ||
         pendingPromptTimer !== null,
       onDrop: schedulePipShiftPrompt,
     });
@@ -722,22 +906,6 @@ function collectUniquePartners(exchanges: ExchangeAction[]): Coord[] {
     }
   }
   return out;
-}
-
-function playerDisplayName(player: Player): string {
-  if (mode === "online" && onlinePlayers) {
-    const rawName = onlinePlayers[player].name.trim();
-    if (!rawName || rawName.toLowerCase() === PLAYER_NAMES[player].toLowerCase()) {
-      return PLAYER_NAMES[player];
-    }
-    return `${rawName} (${PLAYER_NAMES[player]})`;
-  }
-  if (mode === "ai") {
-    return player === 1
-      ? `${PLAYER_NAMES[1]} (You)`
-      : `${PLAYER_NAMES[2]} (AI · ${difficulty[0].toUpperCase()}${difficulty.slice(1)})`;
-  }
-  return PLAYER_NAMES[player];
 }
 
 function renderPlayerStrips(): void {
@@ -762,7 +930,13 @@ function renderPlayerStrips(): void {
     }
     const isActive = state.winner === null && actor === player;
     strip.classList.toggle("is-active", isActive);
-    nameEl.textContent = playerDisplayName(player);
+    nameEl.textContent = formatPlayerStripName(
+      player,
+      mode,
+      difficulty,
+      onlinePlayers,
+      onlineSeat,
+    );
     turnEl.textContent = isActive
       ? state.pendingAbsorption
         ? "Absorbing pips"
@@ -791,12 +965,13 @@ function renderStatusPanel(): void {
       statusHeading.textContent = "Draw";
       statusText.textContent = "The same board position repeated three times.";
     } else {
-      const winnerName = PLAYER_NAMES[state.winner];
+      const winnerName = playerName(state.winner);
+      const loserName = playerName(state.winner === 1 ? 2 : 1);
       const reasonMap: Record<NonNullable<GameState["winReason"]>, string> = {
-        attrition: "Opponent dropped to 4 dice and can no longer reach 25 pips.",
-        stalemate: "Opponent had no legal moves or pip transfers left.",
+        attrition: `${loserName} dropped to 4 dice and can no longer reach 25 pips.`,
+        stalemate: `${loserName} had no legal moves or pip transfers left.`,
         repetition: "Repeated position.",
-        resign: "Opponent resigned.",
+        resign: `${loserName} resigned.`,
       };
       statusHeading.textContent = `${winnerName} wins`;
       statusText.textContent = state.winReason ? reasonMap[state.winReason] : "";
@@ -804,10 +979,11 @@ function renderStatusPanel(): void {
   } else if (state.pendingAbsorption) {
     const p = state.pendingAbsorption.player;
     const isYours = getInteractivePlayer() === p;
-    statusHeading.textContent = `${PLAYER_NAMES[p]} absorbs pips`;
+    const pName = playerName(p);
+    statusHeading.textContent = `${pName} absorbs pips`;
     statusText.textContent = isYours
       ? `Add ${state.pendingAbsorption.remaining} pip(s) by clicking a highlighted ${state.pendingAbsorption.eligibleMinValue}-pip die.`
-      : `Waiting for ${PLAYER_NAMES[p]} to choose which ${state.pendingAbsorption.eligibleMinValue}-pip die absorbs ${state.pendingAbsorption.remaining} pip(s).`;
+      : `Waiting for ${pName} to choose which ${state.pendingAbsorption.eligibleMinValue}-pip die absorbs ${state.pendingAbsorption.remaining} pip(s).${isOnlineInspectMode() ? " Click any die to preview its moves." : ""}`;
   } else {
     const actor = state.currentPlayer;
     if (mode === "ai" && actor === 2) {
@@ -816,14 +992,17 @@ function renderStatusPanel(): void {
     } else if (mode === "online" && !onlineRoomCode) {
       statusHeading.textContent = "Start an online match";
       statusText.textContent = "Create a room link to invite a friend, or join with a code.";
+    } else if (isWaitingForSeat2()) {
+      statusHeading.textContent = "Waiting for opponent to join";
+      statusText.textContent = "Share the room link or code to start. Click any die to preview its moves.";
     } else if (mode === "online" && onlineSeat === 0) {
-      statusHeading.textContent = `${PLAYER_NAMES[actor]} to move`;
-      statusText.textContent = "You are spectating this live match.";
+      statusHeading.textContent = `${playerName(actor)} to move`;
+      statusText.textContent = "You are spectating this live match. Click any die to preview its moves.";
     } else if (mode === "online" && onlineSeat !== actor) {
-      statusHeading.textContent = `Waiting for ${PLAYER_NAMES[actor]}`;
-      statusText.textContent = "Their move will appear here automatically.";
+      statusHeading.textContent = `Waiting for ${playerName(actor)}`;
+      statusText.textContent = "Their move will appear here automatically. Click any die to preview its moves.";
     } else {
-      statusHeading.textContent = `${PLAYER_NAMES[actor]} to move`;
+      statusHeading.textContent = `${playerName(actor)} to move`;
       statusText.textContent =
         "Click a die to slide, or drag a die onto a touching neighbor to shift pips.";
     }
@@ -840,7 +1019,11 @@ function renderStatusPanel(): void {
 }
 
 function renderSelectionPanel(): void {
-  if (!selectedCoord || state.pendingAbsorption || state.winner !== null) {
+  if (
+    !selectedCoord ||
+    state.winner !== null ||
+    (state.pendingAbsorption && !isOnlineInspectMode())
+  ) {
     selectionPanel.hidden = true;
     return;
   }
@@ -851,8 +1034,11 @@ function renderSelectionPanel(): void {
     return;
   }
 
+  const interactive = getInteractivePlayer();
+  const isInspectOnly = interactive === null || die.owner !== interactive;
+
   selectionPanel.hidden = false;
-  selectionHeading.textContent = `${coordToLabel(selectedCoord)} (${PLAYER_NAMES[die.owner]} ${die.value})`;
+  selectionHeading.textContent = `${coordToLabel(selectedCoord)} (${playerName(die.owner)} ${die.value})${isInspectOnly ? " · Preview" : ""}`;
 
   const quietCount = legalMoves.filter((m) => m.kind === "quiet").length;
   const capCount = legalMoves.filter((m) => m.kind === "capture").length;
@@ -865,12 +1051,21 @@ function renderSelectionPanel(): void {
   if (bumpCount > 0) parts.push(`${bumpCount} push${bumpCount === 1 ? "" : "es"}`);
   if (chCount > 0) parts.push(`${chCount} core split`);
 
-  selectionText.textContent =
-    parts.length > 0
-      ? `Available: ${parts.join(", ")}. Hover any target to preview the path.`
-      : legalExchanges.length > 0
-        ? "No legal slide from here. Drag onto a neighbor or pick a pip shift below."
-        : "No legal slides or pip shifts for this die.";
+  if (isInspectOnly) {
+    selectionText.textContent =
+      parts.length > 0
+        ? `Preview only: ${parts.join(", ")}. Hover or tap a target to trace its path.`
+        : legalExchanges.length > 0
+          ? "Preview only: no legal slide from here. Possible pip shifts below."
+          : "Preview only: no legal slides or pip shifts for this die.";
+  } else {
+    selectionText.textContent =
+      parts.length > 0
+        ? `Available: ${parts.join(", ")}. Hover any target to preview the path.`
+        : legalExchanges.length > 0
+          ? "No legal slide from here. Drag onto a neighbor or pick a pip shift below."
+          : "No legal slides or pip shifts for this die.";
+  }
 
   exchangeList.replaceChildren();
   if (legalExchanges.length > 0) {
@@ -898,12 +1093,19 @@ function renderSelectionPanel(): void {
       const optsDiv = document.createElement("div");
       optsDiv.className = "exchange-options";
       for (const ex of list) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "exchange-btn";
-        btn.textContent = `-${ex.amount} → ${die.value - ex.amount} / ${partnerDie.value + ex.amount}`;
-        btn.addEventListener("click", () => executeAction(ex));
-        optsDiv.appendChild(btn);
+        if (isInspectOnly) {
+          const chip = document.createElement("span");
+          chip.className = "exchange-preview-chip";
+          chip.textContent = `-${ex.amount} → ${die.value - ex.amount} / ${partnerDie.value + ex.amount}`;
+          optsDiv.appendChild(chip);
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "exchange-btn";
+          btn.textContent = `-${ex.amount} → ${die.value - ex.amount} / ${partnerDie.value + ex.amount}`;
+          btn.addEventListener("click", () => requestAction(ex));
+          optsDiv.appendChild(btn);
+        }
       }
       pairDiv.appendChild(optsDiv);
       exchangeList.appendChild(pairDiv);
@@ -933,6 +1135,7 @@ function renderHistory(): void {
     return;
   }
 
+  const names = currentPlayerNames();
   for (const entry of state.history.slice().reverse()) {
     const li = document.createElement("li");
     li.className = "history-item";
@@ -947,7 +1150,7 @@ function renderHistory(): void {
 
     const pSpan = document.createElement("span");
     pSpan.className = entry.player === 1 ? "history-p1" : "history-p2";
-    pSpan.textContent = PLAYER_NAMES[entry.player];
+    pSpan.textContent = names[entry.player];
     main.appendChild(pSpan);
 
     const moveSpan = document.createElement("span");
@@ -958,7 +1161,9 @@ function renderHistory(): void {
     if (entry.notes.length > 0) {
       const notes = document.createElement("div");
       notes.className = "history-notes";
-      notes.textContent = entry.notes.join(" · ");
+      notes.textContent = entry.notes
+        .map((n) => localizePlayerNamesInText(n, names))
+        .join(" · ");
       li.appendChild(notes);
     }
 
@@ -997,7 +1202,9 @@ function renderOnlinePanel(): void {
     marker.className = `shape-marker marker-p${seat}`;
     left.appendChild(marker);
     const label = document.createElement("span");
-    label.textContent = `${info?.name ?? PLAYER_NAMES[seat]}${onlineSeat === seat ? " (You)" : ""}`;
+    const seatName =
+      seat === 2 && info?.joined === false ? "Waiting for player" : playerName(seat);
+    label.textContent = `${seatName}${onlineSeat === seat ? " (You)" : ""}`;
     left.appendChild(label);
 
     const status = document.createElement("span");
@@ -1016,17 +1223,21 @@ function renderOnlinePanel(): void {
   } else if (onlineSeat === 0) {
     onlineStatusNote.textContent = "Room is full. You are viewing as a spectator.";
   } else if (state.winner !== null) {
+    const oppSeat: Player = onlineSeat === 1 ? 2 : 1;
+    const oppName = playerName(oppSeat);
     const myVote = onlineRematch[onlineSeat];
-    const oppVote = onlineRematch[onlineSeat === 1 ? 2 : 1];
+    const oppVote = onlineRematch[oppSeat];
     if (myVote && !oppVote) {
-      onlineStatusNote.textContent = "Rematch requested. Waiting for opponent.";
+      onlineStatusNote.textContent = `Rematch requested. Waiting for ${oppName}.`;
     } else if (!myVote && oppVote) {
-      onlineStatusNote.textContent = "Your opponent wants a rematch!";
+      onlineStatusNote.textContent = `${oppName} wants a rematch!`;
     } else {
       onlineStatusNote.textContent = "Match complete.";
     }
-  } else if (!onlinePlayers?.[2].connected && onlineSeat === 1) {
-    onlineStatusNote.textContent = "Share the link so a friend can join as Violet.";
+  } else if (onlinePlayers?.[2]?.joined === false && onlineSeat === 1) {
+    onlineStatusNote.textContent = "Share the link so a friend can join the match.";
+  } else if (!onlinePlayers?.[2]?.connected && onlineSeat === 1) {
+    onlineStatusNote.textContent = `Waiting for ${playerName(2)} to reconnect.`;
   } else {
     onlineStatusNote.textContent = "Live match synced across both players.";
   }
@@ -1045,13 +1256,15 @@ function maybeOpenGameOverDialog(): void {
     gameoverTitle.textContent = "It's a draw";
     gameoverMessage.textContent = "Both players repeated the same board position three times.";
   } else {
-    gameoverTitle.textContent = `${PLAYER_NAMES[state.winner]} wins!`;
+    const winnerName = playerName(state.winner);
+    const loserName = playerName(state.winner === 1 ? 2 : 1);
+    gameoverTitle.textContent = `${winnerName} wins!`;
     gameoverMessage.textContent =
       state.winReason === "attrition"
-        ? `The opponent dropped to 4 dice and can no longer reach a total of 25 pips.`
+        ? `${loserName} dropped to 4 dice and can no longer reach a total of 25 pips.`
         : state.winReason === "resign"
-          ? "The opponent resigned the match."
-          : "The opponent had no legal moves or pip transfers left.";
+          ? `${loserName} resigned the match.`
+          : `${loserName} had no legal moves or pip transfers left.`;
   }
 
   btnPlayAgain.textContent = mode === "online" ? "Request rematch" : "Play again";
@@ -1092,6 +1305,7 @@ function render(): void {
 function startFreshLocalGame(): void {
   cancelAiTimer();
   closePipShiftDialog();
+  closeConfirmMoveDialog();
   abortAnimation();
   state = createInitialState(1);
   undoStack = [];
@@ -1163,6 +1377,7 @@ function handleServerMessage(msg: ServerMessage): void {
 
   if (msg.type === "welcome") {
     closePipShiftDialog();
+    closeConfirmMoveDialog();
     abortAnimation();
     onlineRoomCode = msg.roomCode;
     onlineSeat = msg.seat;
@@ -1182,6 +1397,7 @@ function handleServerMessage(msg: ServerMessage): void {
     // Rematch reset
     if (msg.state.history.length === 0 && prev.history.length > 0) {
       closePipShiftDialog();
+      closeConfirmMoveDialog();
       abortAnimation();
       state = msg.state;
       clearSelection();
@@ -1217,6 +1433,7 @@ function handleServerMessage(msg: ServerMessage): void {
 
 function leaveOnlineRoom(): void {
   closePipShiftDialog();
+  closeConfirmMoveDialog();
   abortAnimation();
   const prevCode = onlineRoomCode;
   if (roomClient) {
@@ -1247,6 +1464,7 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-mode]")) {
     if (nextMode === mode) return;
     cancelAiTimer();
     closePipShiftDialog();
+    closeConfirmMoveDialog();
     abortAnimation();
     if (mode === "online" && roomClient) {
       roomClient.disconnect();
@@ -1302,6 +1520,7 @@ btnUndo.addEventListener("click", () => {
   if (mode === "online" || undoStack.length === 0) return;
   cancelAiTimer();
   closePipShiftDialog();
+  closeConfirmMoveDialog();
   abortAnimation();
   const entry = undoStack.pop()!;
   state = entry.state;

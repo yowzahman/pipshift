@@ -223,10 +223,12 @@ export function buildPlayersPresence(
     1: {
       name: record.seat1Name,
       connected: connectedSeats.has(1),
+      joined: true,
     },
     2: {
       name: record.seat2Name,
       connected: connectedSeats.has(2),
+      joined: record.seat2Token !== null,
     },
   };
 }

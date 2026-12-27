@@ -196,6 +196,15 @@
                 Resign
               </button>
             </div>
+            <label class="toggle-row" for="confirm-move-toggle">
+              <span class="toggle-label">Confirm moves</span>
+              <input
+                type="checkbox"
+                id="confirm-move-toggle"
+                class="confirm-toggle"
+                switch
+              />
+            </label>
             <div class="board-size-control" id="board-size-control">
               <div class="board-size-header">
                 <label class="board-size-label" for="board-size-slider"
@@ -463,6 +472,50 @@
           role="group"
           aria-label="Number of pips to move"
         ></div>
+      </div>
+    </dialog>
+
+    <dialog
+      id="confirm-move-dialog"
+      class="confirm-dialog"
+      closedby="any"
+      aria-labelledby="confirm-move-title"
+    >
+      <div class="dialog-header">
+        <h1 id="confirm-move-title" class="dialog-title">Confirm move</h1>
+        <form method="dialog">
+          <button
+            type="submit"
+            value="cancel"
+            class="action-btn"
+            aria-label="Cancel move"
+          >
+            Cancel
+          </button>
+        </form>
+      </div>
+      <div class="dialog-body confirm-body">
+        <p class="confirm-summary" id="confirm-move-summary"></p>
+        <p class="confirm-detail" id="confirm-move-detail"></p>
+        <form method="dialog" class="dialog-footer">
+          <button
+            type="submit"
+            value="cancel"
+            class="action-btn"
+            id="btn-confirm-cancel"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            value="confirm"
+            class="primary-btn"
+            id="btn-confirm-submit"
+            autofocus
+          >
+            Confirm move
+          </button>
+        </form>
       </div>
     </dialog>
 

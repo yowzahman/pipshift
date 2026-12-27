@@ -10,6 +10,7 @@ import {
   isChamber,
   sameCoord,
 } from "../engine/board";
+import { PLAYER_NAMES } from "../engine/brand";
 import type { Coord, Die, GameState, MovePreview, Player } from "../engine/types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -24,7 +25,9 @@ const BOTTOM_Y = TOP_Y + (BOARD_SIZE - 1) * ROW_H;
 const BOARD_MID_X = (SEAM_LEFT + SEAM_RIGHT) / 2;
 const BOARD_MID_Y = (TOP_Y + BOTTOM_Y) / 2;
 const VIEW_W = SEAM_RIGHT + 58;
-const VIEW_H = BOTTOM_Y + 50;
+const VIEW_H = BOTTOM_Y + 66;
+const DIE_SIZE = 34;
+const DIE_Y_OFFSET = -2.5;
 
 export const BOARD_METRICS = {
   R,
@@ -39,6 +42,8 @@ export const BOARD_METRICS = {
   BOARD_MID_Y,
   VIEW_W,
   VIEW_H,
+  DIE_SIZE,
+  DIE_Y_OFFSET,
 } as const;
 
 const ROW_LETTERS = "ABCDEFGHI";
@@ -139,7 +144,7 @@ export function buildDieNode(
 ): SVGGElement {
   const g = el("g", {
     class: "die-group",
-    transform: `translate(${cx.toFixed(2)}, ${cy.toFixed(2)})${isSelected ? " scale(1.1)" : ""}`,
+    transform: `translate(${cx.toFixed(2)}, ${cy.toFixed(2)})${isSelected ? " scale(1.08)" : ""}`,
     opacity: isMirror ? 0.52 : 1,
     "pointer-events": "none",
   });
@@ -154,7 +159,7 @@ export function buildDieNode(
   g.appendChild(
     el("rect", {
       x: -half,
-      y: -half + 3.5,
+      y: -half + 3.2,
       width: size,
       height: size,
       rx: radius,
@@ -567,6 +572,8 @@ export interface BoardRenderOptions {
   hoveredPreview: MovePreview | null;
   flipped: boolean;
   interactivePlayer: Player | null;
+  playerNames?: Record<Player, string>;
+  allowInspectAllDice?: boolean;
   hiddenDieCoords?: ReadonlySet<string>;
   hideLastMoveOverlay?: boolean;
   draggableGiverCoords?: ReadonlySet<string>;
@@ -586,6 +593,8 @@ export function renderHexBoard(
     hoveredPreview,
     flipped,
     interactivePlayer,
+    playerNames = PLAYER_NAMES,
+    allowInspectAllDice = false,
     hiddenDieCoords,
     hideLastMoveOverlay = false,
     draggableGiverCoords,
@@ -681,11 +690,12 @@ export function renderHexBoard(
     const isLast = lastHighlightSet.has(key);
 
     const canSelectDie =
-      !state.pendingAbsorption &&
       state.winner === null &&
-      interactivePlayer !== null &&
       die !== null &&
-      die.owner === interactivePlayer;
+      ((!state.pendingAbsorption &&
+        interactivePlayer !== null &&
+        die.owner === interactivePlayer) ||
+        allowInspectAllDice);
 
     const clickable = Boolean(moveTarget || isAbsorbTarget || canSelectDie || isExPartner);
 
@@ -743,7 +753,7 @@ export function renderHexBoard(
     const label = coordToLabel(coord);
     let aria = `${label}`;
     if (isCh) aria += ", Split Core";
-    if (die) aria += `, ${die.owner === 1 ? "Tangerine" : "Violet"} die ${die.value}`;
+    if (die) aria += `, ${playerNames[die.owner]} die ${die.value}`;
     if (isAbsorbTarget) aria += ", click to reassign captured pips";
     else if (moveTarget) aria += `, ${moveTarget.kind} target`;
 
@@ -827,8 +837,8 @@ export function renderHexBoard(
       cellGroup.appendChild(
         el("circle", {
           cx: drawX.toFixed(1),
-          cy: drawY.toFixed(1),
-          r: 25,
+          cy: (drawY + DIE_Y_OFFSET).toFixed(1),
+          r: 23.5,
           fill: "none",
           stroke: "#D97706",
           "stroke-width": 3,
@@ -838,25 +848,27 @@ export function renderHexBoard(
       );
     }
 
-    // Subtle coordinate text inside empty non-core hexes (offset B1/D1/F1/H1 clear of seam)
-    if (!die && !isCh && !isMirror) {
+    // Always-visible coordinate label inside every non-mirror hex (including occupied & E5)
+    if (!isMirror) {
       const labelX =
         coord.r % 2 === 1 && coord.c === 0
-          ? drawX + (flipped ? -14 : 14)
+          ? drawX + (flipped ? -6.8 : 6.8)
           : drawX;
       const coordTxt = el("text", {
+        class: "cell-coord-label",
+        "data-cell-label": label,
         x: labelX.toFixed(1),
-        y: (drawY + 25).toFixed(1),
+        y: (drawY + 27.5).toFixed(1),
         "text-anchor": "middle",
         "font-family": "Plus Jakarta Sans, sans-serif",
-        "font-size": 9.5,
-        "font-weight": 600,
-        fill: "#64748B",
-        opacity: 0.78,
+        "font-size": 9.2,
+        "font-weight": 700,
+        fill: isCh ? "#0E7490" : "#475569",
+        opacity: die ? 0.92 : 0.78,
         "pointer-events": "none",
       });
       coordTxt.textContent = label;
-      cellGroup.appendChild(coordTxt);
+      labelLayer.appendChild(coordTxt);
     }
 
     if (clickable) {
@@ -887,7 +899,7 @@ export function renderHexBoard(
 
     if (die && !hiddenDieCoords?.has(key)) {
       diceLayer.appendChild(
-        buildDieNode(die, drawX, drawY, 37, isSel, isMirror),
+        buildDieNode(die, drawX, drawY + DIE_Y_OFFSET, DIE_SIZE, isSel, isMirror),
       );
     }
   };
@@ -913,6 +925,7 @@ export function renderHexBoard(
     const rawY = TOP_Y + (BOARD_SIZE - 1 - r) * ROW_H;
     const y = flipped ? 2 * BOARD_MID_Y - rawY : rawY;
     const txt = el("text", {
+      class: "axis-label axis-row-label",
       x: 13,
       y: (y + 4.5).toFixed(1),
       "text-anchor": "middle",
@@ -922,6 +935,24 @@ export function renderHexBoard(
       fill: "#475569",
     });
     txt.textContent = ROW_LETTERS[r];
+    labelLayer.appendChild(txt);
+  }
+
+  // Column labels (1..9) along bottom outer gutter
+  for (let c = 0; c < BOARD_SIZE; c++) {
+    const rawX = SEAM_LEFT + 0.5 * HEX_W + c * HEX_W;
+    const x = flipped ? 2 * BOARD_MID_X - rawX : rawX;
+    const txt = el("text", {
+      class: "axis-label axis-col-label",
+      x: x.toFixed(1),
+      y: (bottomRailY + 21).toFixed(1),
+      "text-anchor": "middle",
+      "font-family": "Space Grotesk, sans-serif",
+      "font-size": 12.5,
+      "font-weight": 700,
+      fill: "#475569",
+    });
+    txt.textContent = String(c + 1);
     labelLayer.appendChild(txt);
   }
 

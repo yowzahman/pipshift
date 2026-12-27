@@ -22,7 +22,7 @@ export interface ActiveAnimationHandle {
   flush(): void;
 }
 
-const DIE_SIZE = 37;
+const DIE_SIZE = BOARD_METRICS.DIE_SIZE;
 const SEAM_TWIN_DIST = 34;
 
 function clamp01(t: number): number {
@@ -125,10 +125,11 @@ function drawDieWithScale(
   scale = 1,
   opacity = 1,
 ): void {
-  const node = buildDieNode(die, x, y, DIE_SIZE, false, false);
+  const drawY = y + BOARD_METRICS.DIE_Y_OFFSET;
+  const node = buildDieNode(die, x, drawY, DIE_SIZE, false, false);
   const scalePart =
     Math.abs(scale - 1) > 0.005 ? ` scale(${scale.toFixed(3)})` : "";
-  node.setAttribute("transform", `translate(${x.toFixed(2)}, ${y.toFixed(2)})${scalePart}`);
+  node.setAttribute("transform", `translate(${x.toFixed(2)}, ${drawY.toFixed(2)})${scalePart}`);
   if (opacity < 0.999) {
     node.setAttribute("opacity", opacity.toFixed(3));
   }

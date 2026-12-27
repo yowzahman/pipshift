@@ -123,7 +123,7 @@
     max-width: 2200px;
     margin-inline: auto;
     padding: 8px 18px 12px;
-    --board-aspect: 1.2691;
+    --board-aspect: 1.2321;
     --board-chrome-h: 244px;
     --board-scale: 1;
   }
@@ -291,7 +291,7 @@
     --board-target-w: max(
       360px,
       calc(
-        var(--board-fit-h) * var(--board-aspect, 1.2691) *
+        var(--board-fit-h) * var(--board-aspect, 1.2321) *
           var(--board-scale, 1)
       )
     );
@@ -502,6 +502,32 @@
     flex-wrap: wrap;
   }
 
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 36px;
+    margin-top: 4px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+    cursor: pointer;
+  }
+
+  .toggle-label {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .confirm-toggle {
+    inline-size: 2.25rem;
+    block-size: 1.25rem;
+    accent-color: var(--p2);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
   .board-size-control {
     margin-top: 4px;
     padding-top: 10px;
@@ -704,6 +730,19 @@
     background: var(--exchange);
     border-color: var(--exchange);
     color: #ffffff;
+  }
+
+  .exchange-preview-chip {
+    display: inline-block;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+    border-radius: 8px;
+    padding: 4px 9px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: default;
   }
 
   /* Online controls */
@@ -1093,6 +1132,35 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     opacity: 0.88;
+  }
+
+  /* Move confirmation dialog */
+  .confirm-dialog {
+    width: min(390px, calc(100vw - 28px));
+  }
+
+  .confirm-body {
+    gap: 10px;
+  }
+
+  .confirm-summary {
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .confirm-detail {
+    font-size: var(--text-body);
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (pointer: coarse) {
+  .toggle-row {
+    min-height: 44px;
   }
 }
 

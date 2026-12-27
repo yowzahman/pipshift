@@ -4,6 +4,7 @@ import {
   applyRoomAction,
   applyRoomRematch,
   applyRoomResign,
+  buildPlayersPresence,
   createRoomRecord,
   resolveSeatJoin,
 } from "../src/worker/room-logic";
@@ -68,5 +69,18 @@ describe("online room state machine", () => {
     expect(vote2.record.state.winner).toBeNull();
     expect(vote2.record.firstPlayer).toBe(2);
     expect(vote2.record.state.currentPlayer).toBe(2);
+  });
+
+  it("reports seat joined status in buildPlayersPresence", () => {
+    const room = createRoomRecord("PRE123", "tok-1", 1000, "Alice");
+    const waiting = buildPlayersPresence(room, new Set([1]));
+    expect(waiting[1].joined).toBe(true);
+    expect(waiting[2].joined).toBe(false);
+
+    const ready = resolveSeatJoin(room, null, "Bob", () => "tok-2", 1002).record;
+    const joined = buildPlayersPresence(ready, new Set([1]));
+    expect(joined[1].joined).toBe(true);
+    expect(joined[2].joined).toBe(true);
+    expect(joined[2].connected).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ export type Seat = Player | 0; // 0 = spectator
 export interface PlayerPresence {
   name: string;
   connected: boolean;
+  joined?: boolean;
 }
 
 export interface RoomPlayers {

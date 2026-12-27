@@ -439,6 +439,32 @@ export function getLegalExchangesForDie(
   return actions;
 }
 
+export function getPreviewMovesForDie(
+  state: GameState,
+  from: Coord,
+): MovePreview[] {
+  if (state.winner !== null) return [];
+  const die = state.board[from.r]?.[from.c];
+  if (!die) return [];
+  return getLegalMovesForDie(
+    { ...state, currentPlayer: die.owner, pendingAbsorption: null },
+    from,
+  );
+}
+
+export function getPreviewExchangesForDie(
+  state: GameState,
+  from: Coord,
+): ExchangeAction[] {
+  if (state.winner !== null) return [];
+  const die = state.board[from.r]?.[from.c];
+  if (!die) return [];
+  return getLegalExchangesForDie(
+    { ...state, currentPlayer: die.owner, pendingAbsorption: null },
+    from,
+  );
+}
+
 export function getAllLegalActions(state: GameState): GameAction[] {
   if (state.winner !== null) return [];
 
